@@ -373,7 +373,7 @@ NODE=$(curl https://nodejs.org/dist/index.json |
 curl "https://nodejs.org/dist/${NODE}/node-${NODE}-linux-${NODE_ARCH}.tar.xz" |
   tar xJ -C /usr --strip-components=1 --no-same-owner \
     --exclude='*/CHANGELOG.md' --exclude='*/LICENSE' --exclude='*/README.md'
-npm install -g --prefix /usr @anthropic-ai/claude-code @openai/codex openclaw
+npm install -g --prefix /usr openclaw
 
 # OpenCode 2 is on neither npm (opencode-ai is 1.x) nor GitHub's "latest": take
 # the newest stable tag with the CLI and desktop RPM uploaded. The x64
@@ -464,19 +464,13 @@ mkdir /tmp/openshell
 /usr/bin/openshell --version
 
 # --- Desktop apps -----------------------------------------------------------
-# The agents' desktop apps that come as RPMs: ChatGPT (Codex is part of it)
-# and OpenCode. Claude's is a .deb only.
-curl -o /tmp/chatgpt.rpm \
-  "https://persistent.oaistatic.com/codex-app-prod/linux/rpm/latest/chatgpt.$(uname -m).rpm"
+# OpenCode's desktop app comes as an RPM.
 curl -o /tmp/opencode-desktop.rpm "$oc_url/download/$oc/$oc_rpm"
 # OpenCode's RPM installs into /opt, which bootc keeps in the mutable /var
 # (there after the first install, never updated), so it moves under /usr.
 # Fedora's /opt is a dangling link; rpm needs its target to exist.
 install -d "$(readlink -f /opt)"
-dnf -y install /tmp/chatgpt.rpm /tmp/opencode-desktop.rpm
-# Updates come with the image; ChatGPT's repository would be one more host
-# for every dnf call to reach
-sed -i 's/^enabled=1/enabled=0/' /etc/yum.repos.d/chatgpt.repo
+dnf -y install /tmp/opencode-desktop.rpm
 mv /opt/OpenCode /usr/lib/opencode-desktop
 sed -i 's|/opt/OpenCode/|/usr/lib/opencode-desktop/|' \
   /usr/share/applications/opencode-desktop.desktop /usr/share/applications/ai.opencode.desktop.desktop
