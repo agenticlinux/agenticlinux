@@ -1,0 +1,53 @@
+[package]
+name = "agenticdesktop"
+# MAJOR.MINOR are set here; CI sets PATCH (packaging/version.sh).
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Tray app that runs an AgenticLinux VM with vmmbox, with podman and OpenShell on the host"
+license = "Apache-2.0"
+repository = "https://github.com/ericcurtin/agenticlinux"
+publish = false
+default-run = "agenticdesktop"
+
+# Its own workspace, to keep its dependencies out of other lockfiles.
+[workspace]
+
+# The tray is a separate GUI-subsystem binary for Windows; elsewhere `agenticdesktop` runs it and only that ships.
+[[bin]]
+name = "agenticdesktop"
+path = "src/main.rs"
+
+[[bin]]
+name = "agenticdesktop-tray"
+path = "src/tray_main.rs"
+
+[dependencies]
+png = "0.18.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tao = "0.38.0"
+tray-icon = "0.27.0"
+
+# Pure-Rust D-Bus, no GTK.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.8", default-features = false, features = ["blocking", "async-io"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

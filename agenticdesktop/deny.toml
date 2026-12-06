@@ -1,0 +1,28 @@
+# Permissive licences only, for the packaged platforms.
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
+exclude-dev = true
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "Unicode-3.0",
+    "Zlib",
+    "ISC",
+    "0BSD",
+    "Unlicense",
+]
+confidence-threshold = 0.9
+
+# option-ext (MPL-2.0) comes via a Linux-only dep of tray-icon; no shipped binary contains it.
+[[licenses.exceptions]]
+crate = "option-ext"
+allow = ["MPL-2.0"]

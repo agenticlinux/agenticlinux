@@ -5,10 +5,9 @@
 <h1 align="center">AgenticLinux</h1>
 
 A Linux desktop built for working with AI agents. Everything is there on
-first boot: the `claude`, `codex`, `opencode`, `openclaw` and `goose` agents,
+first boot: the `opencode`, `openclaw` and `goose` agents,
 [herdr](https://herdr.dev) to run them side by side,
 [CodexBar](https://codex.bar) to keep an eye on their usage limits, the
-[ChatGPT](https://learn.chatgpt.com/docs/app) (with Codex),
 [OpenCode](https://opencode.ai) and [Goose](https://goose-docs.ai) desktop
 apps, Google Chrome,
 [llmman](https://github.com/llmmanorg/llmman) to run models locally or connect
@@ -52,7 +51,7 @@ and available for x86_64 and aarch64.
 3. Run an agent on a local model, or on any hosted provider:
 
    ```sh
-   llmman launch claude --model qwen3.8
+   llmman launch opencode --model qwen3.8
    llmman launch opencode --provider openrouter --model qwen/qwen3-coder
    ```
 
@@ -121,25 +120,21 @@ minor release.
 On a local model, through `llmman launch`, the agents need no account.
 Otherwise sign in once per agent:
 
-- `claude`: log in in the browser on first run, or set `ANTHROPIC_API_KEY`.
-- `codex`: `codex login`, or `printenv OPENAI_API_KEY | codex login --with-api-key`.
 - `opencode`: `/connect` in its TUI.
 - `openclaw`: `openclaw onboard`.
 - `goose`: `goose configure`.
 - `llmman`: export the provider's key (`OPENROUTER_API_KEY`, ...) before
   `llmman launch --provider ...`; `llmman providers` shows which are set.
 
-The ChatGPT app asks you to sign in when it first starts. Credentials stay in
+The OpenCode app asks you to sign in when it first starts. Credentials stay in
 your home directory, which [updates](#updates) leave alone.
 
 ## Desktop apps
 
 The desktop apps of the agents that publish an RPM are installed from it,
-and start from the applications menu or as `chatgpt`, `opencode-desktop` and
+and start from the applications menu or as `opencode-desktop` and
 `goose-desktop`:
 
-- **ChatGPT**: OpenAI's one desktop app, which is also the Codex app (the
-  "Codex" mode inside it). Its Linux build is a preview.
 - **OpenCode**: relocated from `/opt` to `/usr/lib` so it is part of the
   image rather than of the machine's first install.
 - **Goose**: its RPM installs under `/usr/lib` and carries the `goose`
@@ -175,7 +170,7 @@ Two daemons, with separate images and containers:
 
 - **Docker Sandboxes** (`sbx`) runs an agent in a microVM with its own Docker
   daemon and network, sharing only the project directory. Sign in with
-  `sbx login`, then `sbx run claude` in a project directory. See Docker's
+  `sbx login`. See Docker's
   [documentation](https://docs.docker.com/ai/sandboxes/).
 - **OpenShell** runs an agent under a policy for its files, system calls and
   network access. The gateway is a systemd user service, off until you start
@@ -184,7 +179,7 @@ Two daemons, with separate images and containers:
   ```sh
   systemctl --user enable --now openshell-gateway
   openshell gateway add --local https://127.0.0.1:17670
-  openshell sandbox create -- claude
+  openshell sandbox create -- opencode
   ```
 
   For rootless Podman also run `systemctl --user enable --now podman.socket`.

@@ -79,8 +79,8 @@ mpv
 xournalpp
 kdenlive
 
-# --- Desktop apps' runtime (ChatGPT and OpenCode are Electron apps; what
-# their RPMs require, so the base variant has it too) ------------------------
+# --- Desktop apps' runtime (OpenCode is an Electron app; what its
+# RPM requires, so the base variant has it too) ---------------------------
 libnotify
 libXtst
 libXScrnSaver

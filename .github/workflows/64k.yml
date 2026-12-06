@@ -9,6 +9,9 @@ name: Build 64k
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - agenticdesktop/**
+      - .github/workflows/agenticdesktop.yml
   schedule:
     - cron: "47 */12 * * *"
   workflow_dispatch:

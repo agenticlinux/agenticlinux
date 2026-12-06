@@ -1,0 +1,45 @@
+# GENERATED FILE -- DO NOT EDIT. Rendered from agenticdesktop/packaging/homebrew/Formula/agenticdesktop.rb.in.
+# Linux only: macOS installs AgenticLinux.app from the cask of the same name.
+class Agenticdesktop < Formula
+  desc "@DESCRIPTION@"
+  homepage "https://github.com/@REPO@"
+  version "@VERSION@"
+  license "Apache-2.0"
+
+  depends_on :linux
+  depends_on "ericcurtin/tap/vmmbox"
+
+  on_linux do
+    on_intel do
+      url "@BASE_URL@/agenticdesktop-@VERSION@-x86_64-linux.tar.gz"
+      sha256 "@SHA_LINUX_X86_64@"
+    end
+    on_arm do
+      url "@BASE_URL@/agenticdesktop-@VERSION@-aarch64-linux.tar.gz"
+      sha256 "@SHA_LINUX_AARCH64@"
+    end
+  end
+
+  def install
+    bin.install "bin/agenticdesktop"
+    # The desktop entry and the icons; opt_* paths survive upgrades.
+    (share/"applications").install "share/applications/agenticdesktop.desktop"
+    inreplace share/"applications/agenticdesktop.desktop", "@BINDIR@", opt_bin.to_s
+    share.install "share/icons"
+    (share/"agenticdesktop").install "share/autostart/agenticdesktop.desktop" => "autostart.desktop"
+  end
+
+  def caveats
+    <<~EOS
+      The tray icon needs a StatusNotifierItem host: KDE has one, GNOME needs its AppIndicator extension.
+      To start it at login:
+        mkdir -p ~/.config/autostart && sed "s|@BINDIR@|#{opt_bin}|" #{opt_share}/agenticdesktop/autostart.desktop > ~/.config/autostart/agenticdesktop.desktop
+      So that a plain podman and openshell use the VM while the app runs (and are the host's own otherwise):
+        agenticdesktop launchers install   # links in ~/.local/bin; put it ahead of the real ones on PATH
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/agenticdesktop --version")
+  end
+end

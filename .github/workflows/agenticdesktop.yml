@@ -1,0 +1,313 @@
+name: agenticdesktop
+
+# CI for the agenticdesktop crate: checks, tests, builds and packages as short-lived artifacts. It never publishes.
+
+on:
+  pull_request:
+    paths:
+      - agenticdesktop/**
+      - .github/workflows/agenticdesktop.yml
+  push:
+    paths:
+      - agenticdesktop/**
+      - .github/workflows/agenticdesktop.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agenticdesktop-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: agenticdesktop
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: agenticdesktop
+      - run: cargo fmt --check
+      - name: shellcheck the packaging scripts
+        run: shellcheck packaging/*.sh packaging/linux/install.sh
+      - name: Licences
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: agenticdesktop/Cargo.toml
+          command: check licenses
+
+  # Every target is built and tested because the code differs per OS.
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            exe: agenticdesktop
+            arch: x86_64-linux
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            exe: agenticdesktop
+            arch: aarch64-linux
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            exe: agenticdesktop
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2025
+            exe: agenticdesktop.exe
+            tray_exe: agenticdesktop-tray.exe
+          - target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            exe: agenticdesktop.exe
+            tray_exe: agenticdesktop-tray.exe
+    steps:
+      # version.sh counts commits, so it needs full history.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set the version
+        shell: bash
+        run: |
+          set -euo pipefail
+          packaging/version.sh --apply
+          echo "VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: agenticdesktop-${{ matrix.target }}
+          workspaces: agenticdesktop
+
+      - name: cargo clippy
+        run: cargo clippy --locked --target ${{ matrix.target }} --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --locked --target ${{ matrix.target }}
+
+      - name: Release build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      # The runner's glibc is too new: rebuild in manylinux_2_28 and check older distros.
+      - name: Rebuild for glibc 2.28 (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pull() { for _ in 1 2 3 4; do docker pull -q "$1" >/dev/null && return; sleep 5; done; return 1; }
+          case "$(uname -m)" in
+          x86_64) image=quay.io/pypa/manylinux_2_28_x86_64@sha256:55a36963bc0504cdf004011001c1072306402f0b8b83be5a5eba7068f93eec53 ;;
+          aarch64) image=quay.io/pypa/manylinux_2_28_aarch64@sha256:126d9eea9d6b1717f3e17b2b3ac51da04ef159a5f935dac36fe92d621dc8f246 ;;
+          esac
+          pull "$image"
+          mkdir -p "$RUNNER_TEMP/portable"
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -v "$RUNNER_TEMP/portable:/p" -w /work \
+            -e HOME=/p -e CARGO_TARGET_DIR=/p/target "$image" bash -euxc '
+              curl --proto "=https" --tlsv1.2 -fsSL --retry 5 https://sh.rustup.rs |
+                sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+              PATH=/p/.cargo/bin:$PATH cargo build --release --locked'
+          bin="$RUNNER_TEMP/portable/target/release/agenticdesktop"
+          max="$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)"
+          echo "newest glibc symbol: $max"
+          [ "$(printf '%s\nGLIBC_2.28\n' "$max" | sort -V | tail -1)" = GLIBC_2.28 ] || { echo "::error::needs $max, not 2.28"; exit 1; }
+          for img in rockylinux:8 ubuntu:22.04 debian:12; do
+            pull "$img"
+            docker run --rm -v "$bin:/agenticdesktop:ro" "$img" /agenticdesktop --version
+          done
+          cp "$bin" "target/${{ matrix.target }}/release/agenticdesktop"
+
+      - name: Stage the binary and check its version
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.exe }}" "dist/${{ matrix.exe }}"
+          out="$("dist/${{ matrix.exe }}" --version)"
+          echo "$out"
+          [ "$out" = "agenticdesktop $VERSION" ] || { echo "::error::reports \"$out\""; exit 1; }
+
+      # Never run here (it would open a tray icon), only checked to exist.
+      - name: Stage the tray program (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "target/${{ matrix.target }}/release/${{ matrix.tray_exe }}" "dist/${{ matrix.tray_exe }}"
+          status=0
+          "dist/${{ matrix.exe }}" no-such-command 2>/dev/null || status=$?
+          [ "$status" -eq 2 ] || { echo "::error::exit code $status, not 2"; exit 1; }
+
+      - name: Linux tarball
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          packaging/tarball.sh "dist/${{ matrix.exe }}" "$VERSION" "${{ matrix.arch }}" \
+            "dist/agenticdesktop-$VERSION-${{ matrix.arch }}.tar.gz"
+          tar -tzf "dist/agenticdesktop-$VERSION-${{ matrix.arch }}.tar.gz" | grep -E 'bin/agenticdesktop$|hicolor/256x256/apps/agenticdesktop.png$|applications/agenticdesktop.desktop$'
+
+      # A launcher with no app running and no host client must say so and exit 1.
+      - name: Try the tarball's install.sh
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          name="agenticdesktop-$VERSION-${{ matrix.arch }}"
+          tar -xzf "dist/$name.tar.gz" -C "$tmp"
+          PREFIX="$tmp/on" "$tmp/$name/install.sh"
+          [ "$(readlink "$tmp/on/bin/podman")" = agenticdesktop ]
+          [ "$(readlink "$tmp/on/bin/openshell")" = agenticdesktop ]
+          PREFIX="$tmp/off" INSTALL_LAUNCHERS=0 "$tmp/$name/install.sh"
+          [ ! -e "$tmp/off/bin/podman" ] && [ ! -e "$tmp/off/bin/openshell" ]
+          status=0
+          XDG_RUNTIME_DIR="$tmp" AGENTICDESKTOP_PODMAN=none "$tmp/on/bin/podman" ps 2>"$tmp/err" || status=$?
+          [ "$status" -eq 1 ] || { echo "::error::the launcher exited $status, not 1"; exit 1; }
+          grep -q 'agenticdesktop is not running' "$tmp/err"
+          PREFIX="$tmp/on" "$tmp/$name/install.sh" --uninstall
+          [ ! -e "$tmp/on/bin/podman" ] && [ ! -e "$tmp/on/bin/agenticdesktop" ]
+
+      - uses: ./.github/actions/upload
+        if: runner.os != 'Windows'
+        with:
+          name: agenticdesktop-${{ matrix.target }}
+          path: agenticdesktop/dist/${{ matrix.exe }}
+          retention-days: "3"
+
+      - uses: ./.github/actions/upload
+        if: runner.os == 'Windows'
+        with:
+          name: agenticdesktop-${{ matrix.target }}
+          path: |
+            agenticdesktop/dist/${{ matrix.exe }}
+            agenticdesktop/dist/${{ matrix.tray_exe }}
+          retention-days: "3"
+
+      - uses: ./.github/actions/upload
+        if: runner.os == 'Linux'
+        with:
+          name: agenticdesktop-tarball-${{ matrix.arch }}
+          path: agenticdesktop/dist/*.tar.gz
+          retention-days: "3"
+
+  # AgenticLinux.app in an ad hoc signed .dmg.
+  dmg:
+    name: Package (macOS .dmg)
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: agenticdesktop-aarch64-apple-darwin
+          path: agenticdesktop/in
+      - name: Build the .dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(packaging/version.sh)"
+          chmod +x in/agenticdesktop
+          packaging/fetch-vmmbox.sh vmmbox-aarch64-apple-darwin in/vmmbox
+          mkdir -p dist
+          packaging/desktop-dmg.sh in/agenticdesktop in/vmmbox "$version" \
+            "dist/agenticdesktop-$version-aarch64-apple-darwin.dmg"
+      - name: Inspect the .dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(packaging/version.sh)"
+          dmg="dist/agenticdesktop-$version-aarch64-apple-darwin.dmg"
+          mnt="$RUNNER_TEMP/dmg"
+          mkdir -p "$mnt"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+          trap 'hdiutil detach -force "$mnt" || true' EXIT
+          app="$mnt/AgenticLinux.app"
+          [ -L "$mnt/Applications" ] || { echo "::error::no /Applications symlink"; exit 1; }
+          [ "$(plutil -extract LSUIElement raw "$app/Contents/Info.plist")" = true ] || { echo "::error::LSUIElement is not true"; exit 1; }
+          [ -s "$app/Contents/Resources/agenticdesktop.icns" ] || { echo "::error::no icon"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$app"
+          lipo "$app/Contents/MacOS/agenticdesktop" -verify_arch arm64
+          lipo "$app/Contents/MacOS/vmmbox" -verify_arch arm64
+          out="$("$app/Contents/MacOS/agenticdesktop" --version)"
+          echo "$out"
+          [ "$out" = "agenticdesktop $version" ] || { echo "::error::reports \"$out\""; exit 1; }
+          "$app/Contents/MacOS/vmmbox" --version
+          if ! "$app/Contents/MacOS/vmmbox" ps --help | grep -q -e --json; then
+            echo "::warning::the vmmbox pinned in packaging/vmmbox.pin has no ps --json; agenticdesktop will ask to update vmmbox"
+          fi
+      - uses: ./.github/actions/upload
+        with:
+          name: agenticdesktop-dmg
+          path: agenticdesktop/dist/*.dmg
+          retention-days: "3"
+
+  # Unsigned x64 and ARM64 msixbundle; the publisher carries the unsigned marker.
+  msix:
+    name: Package (Windows .msixbundle)
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      MSIX_UNSIGNED: "true"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: agenticdesktop-x86_64-pc-windows-msvc
+          path: agenticdesktop/in/x64
+      - uses: actions/download-artifact@v8
+        with:
+          name: agenticdesktop-aarch64-pc-windows-msvc
+          path: agenticdesktop/in/arm64
+      - name: Pinned vmmbox
+        shell: bash
+        run: |
+          set -euo pipefail
+          packaging/fetch-vmmbox.sh vmmbox-x86_64-pc-windows-msvc.exe in/x64/vmmbox.exe
+          packaging/fetch-vmmbox.sh vmmbox-aarch64-pc-windows-msvc.exe in/arm64/vmmbox.exe
+      - name: Version
+        shell: bash
+        run: echo "VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
+      - name: Build the packages and the bundle
+        shell: pwsh
+        run: |
+          packaging/desktop-msix.ps1 icons in/x64/agenticdesktop.exe icons
+          New-Item -ItemType Directory msix, bundle | Out-Null
+          packaging/desktop-msix.ps1 pack x64 $env:VERSION in/x64 icons msix/agenticdesktop-x64.msix
+          packaging/desktop-msix.ps1 pack arm64 $env:VERSION in/arm64 icons msix/agenticdesktop-arm64.msix
+          packaging/desktop-msix.ps1 bundle $env:VERSION msix bundle/agenticdesktop.msixbundle
+      - name: Verify the bundle
+        shell: pwsh
+        run: packaging/desktop-msix.ps1 verify $env:VERSION bundle/agenticdesktop.msixbundle
+      - uses: ./.github/actions/upload
+        with:
+          name: agenticdesktop-msixbundle
+          path: agenticdesktop/bundle/agenticdesktop.msixbundle
+          retention-days: "3"

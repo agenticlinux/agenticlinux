@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AgenticLinux
+Comment=Start the AgenticLinux VM and its tray icon at login
+Exec=@BINDIR@/agenticdesktop
+Icon=agenticdesktop
+Terminal=false
+X-GNOME-Autostart-enabled=true
