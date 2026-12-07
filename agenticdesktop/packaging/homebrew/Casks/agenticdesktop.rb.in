@@ -1,0 +1,26 @@
+# GENERATED FILE -- DO NOT EDIT. Rendered from agenticdesktop/packaging/homebrew/Casks/agenticdesktop.rb.in.
+# macOS only: Linux installs the formula of the same name.
+cask "agenticdesktop" do
+  version "@VERSION@"
+  sha256 "@SHA_DESKTOP_DMG@"
+
+  url "@BASE_URL@/agenticdesktop-@VERSION@-aarch64-apple-darwin.dmg"
+  name "AgenticLinux"
+  desc "@DESCRIPTION@"
+  homepage "https://github.com/@REPO@"
+
+  # The .app bundles its own vmmbox; the formula adds one to PATH for `vmmbox ps` and `vmmbox setup`.
+  depends_on formula: "ericcurtin/tap/vmmbox"
+  # No Intel build: fail clearly, not with a 404.
+  depends_on arch: :arm64
+  # Matches LSMinimumSystemVersion in desktop-dmg.sh.
+  depends_on macos: ">= :ventura"
+
+  app "AgenticLinux.app"
+  binary "#{appdir}/AgenticLinux.app/Contents/MacOS/agenticdesktop"
+
+  # Not notarized: Gatekeeper would block a Launchpad launch.
+  postflight do
+    system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{appdir}/AgenticLinux.app"]
+  end
+end

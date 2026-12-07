@@ -1,0 +1,49 @@
+{
+    "##": "Rendered from agenticdesktop/packaging/scoop/bucket/agenticdesktop.json.in.",
+    "version": "@VERSION@",
+    "description": "@DESCRIPTION@",
+    "homepage": "https://github.com/@REPO@",
+    "license": "Apache-2.0",
+    "depends": "vmmbox/vmmbox",
+    "architecture": {
+        "64bit": {
+            "url": [
+                "@BASE_URL@/agenticdesktop-@VERSION@-x86_64-pc-windows-msvc.exe#/agenticdesktop.exe",
+                "@BASE_URL@/agenticdesktop-tray-@VERSION@-x86_64-pc-windows-msvc.exe#/agenticdesktop-tray.exe"
+            ],
+            "hash": [
+                "@SHA_WINDOWS_X86_64@",
+                "@SHA_WINDOWS_X86_64_TRAY@"
+            ]
+        },
+        "arm64": {
+            "url": [
+                "@BASE_URL@/agenticdesktop-@VERSION@-aarch64-pc-windows-msvc.exe#/agenticdesktop.exe",
+                "@BASE_URL@/agenticdesktop-tray-@VERSION@-aarch64-pc-windows-msvc.exe#/agenticdesktop-tray.exe"
+            ],
+            "hash": [
+                "@SHA_WINDOWS_AARCH64@",
+                "@SHA_WINDOWS_AARCH64_TRAY@"
+            ]
+        }
+    },
+    "bin": [
+        "agenticdesktop.exe",
+        "podman.exe",
+        "openshell.exe"
+    ],
+    "pre_install": "& \"$dir\\agenticdesktop.exe\" launchers install \"$dir\" | Out-Null",
+    "pre_uninstall": "& \"$dir\\agenticdesktop.exe\" launchers remove \"$dir\" | Out-Null",
+    "shortcuts": [
+        ["agenticdesktop-tray.exe", "AgenticLinux"]
+    ],
+    "notes": [
+        "vmmbox comes from its own bucket: `scoop bucket add vmmbox https://github.com/ericcurtin/scoop-bucket` before installing.",
+        "`agenticdesktop` is the command line; the Start menu shortcut and `agenticdesktop` with no command run agenticdesktop-tray.exe, the tray with no console window. `agenticdesktop status` says what is connected.",
+        "podman.exe and openshell.exe are launchers (copies of agenticdesktop.exe, made by `agenticdesktop launchers install`): while the app runs, plain podman and openshell talk to the VM; otherwise they run the host's own client, or say that the app is not running if there is none."
+    ],
+    "suggest": {
+        "podman client": "podman",
+        "Visual C++ Runtime": "extras/vcredist2022"
+    }
+}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AgenticLinux
+GenericName=AgenticLinux VM
+Comment=Run an AgenticLinux VM with vmmbox, with podman and OpenShell connected
+Exec=@BINDIR@/agenticdesktop
+Icon=agenticdesktop
+Categories=System;Utility;
+Terminal=false
+StartupNotify=false

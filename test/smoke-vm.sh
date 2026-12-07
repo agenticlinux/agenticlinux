@@ -27,18 +27,16 @@ set -eux
 # context and reloads, and that loop has run until llmman gave up on the
 # server ("exited before becoming ready", 24 minutes per attempt, three
 # attempts, SMOKE FAIL) on a host where the guest had a little less headroom.
-# 64k tokens is 800 MB and three times what the largest agent prompt needs
-# (Claude Code's 20k-token system prompt plus the 4096-token output cap).
+# 64k tokens is 800 MB and well above an agent's prompt plus the 4096-token
+# output cap.
 #
 # A 0.8b model at default sampling now and then never emits its end token and
-# generates until the context is full, hours away (seen with codex and with
-# Claude Code, 14-22k tokens in and counting when the turn hit its timeout).
-# Bound every agent's turn at 4096 tokens: Claude Code and OpenCode take the
-# limit from these variables (both would otherwise ask for 32k and llama-server
-# lets a request's max_tokens override its own --n-predict), OpenClaw's
-# onboarding writes maxTokens 4096 into its config, and codex sends no
-# max_tokens, so llama-server's default applies where it can be set (below).
-client_env="LLMMAN_CONTEXT_LENGTH=65536 CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096 OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=4096"
+# generates until the context is full, hours away.
+# Bound every agent's turn at 4096 tokens: OpenCode takes the limit from these
+# variables (it would otherwise ask for 32k and llama-server lets a request's
+# max_tokens override its own --n-predict), OpenClaw's onboarding writes
+# maxTokens 4096 into its config.
+client_env="LLMMAN_CONTEXT_LENGTH=65536 OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=4096"
 as_test() { runuser -l test -c "$client_env $*"; }
 
 # Run a command up to three times. Clients crash now and then in the macOS
@@ -77,9 +75,10 @@ patiently() {
 # Pin it instead: the image's Docker in the VM, the binary in a container.
 if systemd-detect-virt -cq; then
   # llama-server inherits the daemon's environment here (in the VM llmman runs
-  # it in a container and forwards only a fixed list of variables), so codex
-  # can be bounded too. LLMMAN_LLM_LIBRARY=cpu is what a GPU-less container
-  # gets anyway; it fixes the backend that seed_llama_cpp has to fill.
+  # it in a container and forwards only a fixed list of variables), so an
+  # agent that sends no max_tokens can be bounded too. LLMMAN_LLM_LIBRARY=cpu
+  # is what a GPU-less container gets anyway; it fixes the backend that
+  # seed_llama_cpp has to fill.
   client_env="LLMMAN_RUNTIME=bin LLMMAN_LLM_LIBRARY=cpu LLAMA_ARG_N_PREDICT=4096 $client_env"
   inference=1
 else
@@ -137,7 +136,7 @@ fi
 
 bootc status
 for c in "sbx version" "llmman --version" "herdr --version" "opencode --version" \
-         "codex --version" "claude --version" "openclaw --version" "goose --version" \
+         "openclaw --version" "goose --version" \
          "codexbar --version" "qemu-img --version" "openshell --version" "nvkectl version" \
          "nerdctl --version" "kind version" "kubectl version --client" "helm version" "clusterctl version"; do
   retry as_test "$c"
@@ -172,7 +171,6 @@ while read -r bin entry exe; do
     exit 1
   fi
 done <<EOF
-chatgpt              chatgpt               lib/chatgpt/ChatGPT
 opencode-desktop     ai.opencode.desktop   lib/opencode-desktop/ai.opencode
 goose-desktop        Goose                 lib/Goose/Goose
 google-chrome-stable google-chrome         lib/google-chrome/chrome
@@ -191,9 +189,8 @@ retry as_test "QT_QPA_PLATFORM=offscreen timeout 120 /usr/libexec/codexbar-autos
 # runners generate, and is retried; each sample is independent and a retry
 # finds the prompt already in llama-server's cache, so it costs generation time
 # only. Two runaways in a row have been seen. The 1800 s budget per attempt
-# cannot be tightened: a legitimate Claude Code turn takes up to 25 minutes on
-# the arm64 runners, nearly all of it prompt processing of its 20k-token
-# system prompt.
+# is kept from when the largest agent prompt took up to 25 minutes on the
+# arm64 runners, nearly all of it prompt processing.
 if [ "$inference" != 0 ]; then
   # In a container llmman downloads llama.cpp itself (LLMMAN_RUNTIME=bin) and
   # looks the release up through GitHub's REST API with no token: 60 requests
@@ -236,8 +233,6 @@ if [ "$inference" != 0 ]; then
   retry as_test "llmman pull qwen3.5:0.8b"
   prompt="Reply with exactly the word OK and nothing else"
   for c in "opencode -- run '$prompt'" \
-           "claude -- -p '$prompt'" \
-           "codex -- exec --skip-git-repo-check '$prompt'" \
            "openclaw -- agent --local -m '$prompt'"; do
     agent=${c%% *}
     launch="timeout 1800 llmman launch $agent --model qwen3.5:0.8b"

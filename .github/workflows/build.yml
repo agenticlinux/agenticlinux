@@ -3,6 +3,9 @@ name: Build
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - agenticdesktop/**
+      - .github/workflows/agenticdesktop.yml
   schedule:
     # Every 4 hours, on main (scheduled workflows only run on the default
     # branch). GitHub may start a run several minutes late under load.
