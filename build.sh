@@ -274,6 +274,13 @@ curl -o /tmp/docker-sbx.rpm \
 PACKAGES=$(sed 's/#.*//' /tmp/packages.txt)
 # no NVIDIA GPU on 16k hardware, so no driver build or container toolkit
 [ "$KPAGE" != 16k ] || PACKAGES=$(grep -v -x -E 'akmods|nvidia-container-toolkit' <<<"$PACKAGES")
+# EPEL's KDE is built against Qt 6.10's private API and CentOS's appstream is
+# ahead of it (6.11). Skip kdenlive and krdp there, and what the group install
+# has already (dnf would upgrade it to Qt 6.11, which EPEL's KDE cannot use)
+if [ "$DISTRO" = centos ]; then
+  PACKAGES=$(grep -v -x -E 'kdenlive|krdp' <<<"$PACKAGES")
+  PACKAGES=$(for p in $PACKAGES; do rpm -q --whatprovides "$p" >/dev/null 2>&1 || echo "$p"; done)
+fi
 dnf -y install $PACKAGES $KDEVEL /tmp/docker-sbx.rpm
 
 # vim is the editor; the base images also have nano. Fedora's makes it EDITOR

@@ -39,6 +39,13 @@ set -eux
 client_env="LLMMAN_CONTEXT_LENGTH=65536 OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=4096"
 as_test() { runuser -l test -c "$client_env $*"; }
 
+# The container job passes the workflow's token as GH_TOKEN for llmman's GitHub
+# API lookup (5000 requests an hour, against 60 for the runner's shared
+# address). Only the pull-only call below gets it, so the agents and the llmman
+# daemon never see it. It is named to runuser, not put in the -c string, which
+# set -x would print.
+as_test_gh() { runuser ${GH_TOKEN:+--whitelist-environment=GH_TOKEN} -l test -c "$client_env $*"; }
+
 # Run a command up to three times. Clients crash now and then in the macOS
 # runners' guests (CodexBar segfaulted, goose aborted after its version); each
 # failed try is logged with the kernel's crash lines, so a retry stays visible.
@@ -193,8 +200,9 @@ retry as_test "QT_QPA_PLATFORM=offscreen timeout 120 /usr/libexec/codexbar-autos
 # arm64 runners, nearly all of it prompt processing.
 if [ "$inference" != 0 ]; then
   # In a container llmman downloads llama.cpp itself (LLMMAN_RUNTIME=bin) and
-  # looks the release up through GitHub's REST API with no token: 60 requests
-  # an hour per IP address, shared by every job behind the runner's address.
+  # looks the release up through GitHub's REST API with no token (unless the
+  # container job passes GH_TOKEN, see as_test_gh): 60 requests an hour per IP
+  # address, shared by every job behind the runner's address.
   # That has answered 403 to every try, and a daemon whose fetch failed
   # repeats it on every load, so fetch it once here, before the daemon starts.
   # Waiting out the limit does not help (centos-kde: 403 again after 882 s,
@@ -202,35 +210,51 @@ if [ "$inference" != 0 ]; then
   # files are plain github.com downloads. So when llmman fails, unpack the
   # release it asked for into its cache and run it again.
   if systemd-detect-virt -cq; then
-    # The cache is <tag>/<backend>, complete once the sentinel exists
+    # The cache is <build>/<backend>, complete once the sentinel exists. A pin
+    # may be a semver tag (v1.1.1) whose nightly-tag.txt names the build; llmman
+    # finds that build again through the .pointer-<pin> file beside the builds.
     seed_llama_cpp() {
-      local tag=$1 arch tgz ok=0
-      local dest=$llmman_data/llama.cpp/$tag/cpu
+      local pin=$1 tag=$1 arch tgz ok=0
+      local root=$llmman_data/llama.cpp dest
+      local url=https://github.com/ggml-org/llama.cpp/releases/download
+      get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "$@"; }
       case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) return 1 ;; esac
-      [ ! -e "$dest/.llmman-complete" ] || return 1 # seeded already: not the API
+      if [[ $pin != b[0-9]* ]]; then
+        tag=$(get "$url/$pin/nightly-tag.txt" | tr -d '[:space:]')
+        [[ $tag =~ ^b[0-9]+$ ]] || return 1
+      fi
+      dest=$root/$tag/cpu
+      # seeded already: not the API
+      if [ -e "$dest/.llmman-complete" ] &&
+        [ "$(cat "$root/.pointer-$pin" 2>/dev/null || echo "$pin")" = "$tag" ]; then
+        return 1
+      fi
       tgz=$(mktemp)
-      curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$tgz" \
-        "https://github.com/ggml-org/llama.cpp/releases/download/$tag/llama-$tag-bin-ubuntu-$arch.tar.gz" &&
+      get -o "$tgz" "$url/$tag/llama-$tag-bin-ubuntu-$arch.tar.gz" &&
         runuser -l test -c "rm -rf '$dest' && mkdir -p '$dest' && tar -xzf - -C '$dest' &&
-          touch '$dest/.llmman-complete'" <"$tgz" || ok=1
+          touch '$dest/.llmman-complete' &&
+          { [ '$pin' = '$tag' ] || { printf %s '$tag' >'$root/.pointer-$pin.tmp' &&
+            mv '$root/.pointer-$pin.tmp' '$root/.pointer-$pin'; }; }" <"$tgz" || ok=1
       rm -f "$tgz"
       return "$ok"
     }
     pull_log=$(mktemp)
     for i in 1 2 3; do
       status=0
-      as_test "llmman serve --pull-only" >"$pull_log" 2>&1 || status=$?
+      as_test_gh "llmman serve --pull-only" >"$pull_log" 2>&1 || status=$?
       cat "$pull_log"
       [ "$status" -ne 0 ] || break
       [ "$i" -lt 3 ] || exit 1
-      # "... api.github.com/repos/ggml-org/llama.cpp/releases/tags/b11429 returned 403"
+      # "... rate limited (HTTP 403) for .../releases/tags/v1.1.1; it resets in 43 minutes"
+      # or "... releases/tags/b11429 returned 403": a pin is a build or a semver tag
       tag=
-      [[ $(<"$pull_log") =~ releases/tags/(b[0-9]+) ]] && tag=${BASH_REMATCH[1]}
+      [[ $(<"$pull_log") =~ releases/tags/([A-Za-z0-9._-]+) ]] && tag=${BASH_REMATCH[1]}
       if [ -z "$tag" ] || ! seed_llama_cpp "$tag"; then sleep 30; fi
     done
   fi
-  # The pull is a chain of registry requests and has timed out on one
-  retry as_test "llmman pull qwen3.5:0.8b"
+  # The pull is a chain of registry requests; one has timed out, and Docker Hub
+  # has answered 429, which three quick tries do not outlast
+  patiently as_test "llmman pull qwen3.5:0.8b"
   prompt="Reply with exactly the word OK and nothing else"
   for c in "opencode -- run '$prompt'" \
            "openclaw -- agent --local -m '$prompt'"; do
