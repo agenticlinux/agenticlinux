@@ -9,6 +9,11 @@ inputs:
   keep-archive:
     description: Keep image.tar, for a push that does not go through Docker
     default: "false"
+  github-token:
+    description: >-
+      Passed to the smoke container as GH_TOKEN, for llmman's GitHub API lookup
+      of the llama.cpp release
+    default: ${{ github.token }}
 runs:
   using: composite
   steps:
@@ -16,6 +21,7 @@ runs:
       env:
         VARIANT: ${{ inputs.variant }}
         KEEP: ${{ inputs.keep-archive }}
+        GH_TOKEN: ${{ inputs.github-token }}
       run: |
         # Free the build's cache before the image is loaded, not after
         docker buildx prune -af
@@ -28,4 +34,6 @@ runs:
           exit 1
         fi
         docker build -f test/Dockerfile --build-arg "IMAGE=agenticlinux:$VARIANT" -t agenticlinux:smoke .
-        docker run --rm agenticlinux:smoke smoke-vm
+        # -e GH_TOKEN without a value takes it from the environment, so it is
+        # on no command line and in no file
+        docker run --rm -e GH_TOKEN agenticlinux:smoke smoke-vm
