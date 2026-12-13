@@ -7,13 +7,6 @@ use std::path::{Path, PathBuf};
 pub const VMMBOX_INSTALL_HINT: &str = "install vmmbox: `brew install ericcurtin/tap/vmmbox`, or on Windows \
 `scoop bucket add vmmbox https://github.com/ericcurtin/scoop-bucket` then `scoop install vmmbox`";
 
-pub const PODMAN_INSTALL_HINT: &str = "install a podman client (https://podman.io/docs/installation): \
-`brew install podman` on macOS, `dnf install podman` or `apt install podman` on Linux, \
-`scoop install podman` on Windows";
-
-pub const OPENSHELL_INSTALL_HINT: &str =
-    "install the OpenShell CLI (https://github.com/NVIDIA/OpenShell)";
-
 pub fn exe(name: &str, windows: bool) -> String {
     if windows {
         format!("{name}.exe")
@@ -142,21 +135,12 @@ pub fn tool_dirs(
 
 /// `name` in the system OpenSSH directory or on `PATH`.
 pub fn find_on_path(name: &str, windows: bool) -> Option<PathBuf> {
-    find_on_path_skipping(name, windows, &|_| false)
-}
-
-/// [`find_on_path`] that passes over every candidate `skip` says no to.
-pub fn find_on_path_skipping(
-    name: &str,
-    windows: bool,
-    skip: &dyn Fn(&Path) -> bool,
-) -> Option<PathBuf> {
     let dirs = tool_dirs(
         windows,
         std::env::var_os("PATH"),
         std::env::var_os("SystemRoot"),
     );
-    find_in_dirs(&exe(name, windows), &dirs, skip)
+    find_in_dirs(&exe(name, windows), &dirs, &|_| false)
 }
 
 /// The first `file` in `dirs` that can run and that `skip` does not reject.
@@ -173,47 +157,6 @@ pub fn client_from_env_or(var: &str, find: impl FnOnce() -> Option<PathBuf>) -> 
         Ok(v) if !v.is_empty() => Some(PathBuf::from(v)).filter(|p| p.is_file()),
         _ => find(),
     }
-}
-
-/// The host's podman client: `PATH`, the Homebrew prefixes, and the Windows installer's
-/// directory. The launchers of this app (see `launcher.rs`) are not clients.
-pub fn find_podman() -> Option<PathBuf> {
-    find_podman_skipping(&launcher_filter())
-}
-
-pub fn find_openshell() -> Option<PathBuf> {
-    find_openshell_skipping(&launcher_filter())
-}
-
-pub fn find_podman_skipping(skip: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
-    find_client("podman", &[r"C:\Program Files\RedHat\Podman"], skip)
-}
-
-pub fn find_openshell_skipping(skip: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
-    find_client("openshell", &[], skip)
-}
-
-fn launcher_filter() -> impl Fn(&Path) -> bool {
-    let own = Own::current();
-    move |candidate| is_launcher(candidate, &own)
-}
-
-fn find_client(name: &str, windows_dirs: &[&str], skip: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
-    if let Some(p) = find_on_path_skipping(name, cfg!(windows), skip) {
-        return Some(p);
-    }
-    let mut search = Search::current();
-    search.env_override = None;
-    search.exe_dirs.clear();
-    let mut candidates = search.candidates(name);
-    if cfg!(windows) {
-        candidates.extend(
-            windows_dirs
-                .iter()
-                .map(|d| Path::new(d).join(exe(name, true))),
-        );
-    }
-    candidates.into_iter().find(|p| is_runnable(p) && !skip(p))
 }
 
 /// This executable, as far as telling it from a host's own client goes.

@@ -46,18 +46,6 @@ impl Target {
     pub fn podman_socket(&self) -> String {
         format!("/run/user/{}/podman/podman.sock", self.uid)
     }
-
-    /// `ssh://` URI of the guest's podman socket, as `podman system connection
-    /// add` takes it.
-    pub fn podman_uri(&self) -> String {
-        format!(
-            "ssh://{}@{}:{}{}",
-            self.user,
-            self.host,
-            self.port,
-            self.podman_socket()
-        )
-    }
 }
 
 impl VmInfo {
@@ -174,11 +162,6 @@ pub fn one_line(text: &str) -> String {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct PodmanStatus {
-    /// The host's podman client, if there is one.
-    pub client: Option<String>,
-    /// The remote connection registered for it.
-    pub connection: Option<String>,
-    pub uri: Option<String>,
     /// The forwarded unix socket on the host (unix hosts), and whether it is up.
     pub socket: Option<String>,
     pub socket_up: bool,
@@ -192,12 +175,9 @@ pub struct PodmanStatus {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct OpenShellStatus {
-    pub client: Option<String>,
     /// `https://127.0.0.1:<port>` on the host.
     pub endpoint: Option<String>,
     pub forward_up: bool,
-    /// Registered for the host's `openshell`.
-    pub registered: bool,
     /// The gateway user unit answers in the guest.
     pub gateway: bool,
     pub note: String,
@@ -240,10 +220,18 @@ impl LastStop {
     }
 }
 
+/// A download in progress: bytes so far, and of how many when that is known.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Progress {
+    pub done: u64,
+    pub total: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub state: State,
     pub detail: String,
+    pub progress: Option<Progress>,
     pub vm: Option<VmInfo>,
     pub podman: PodmanStatus,
     pub openshell: OpenShellStatus,
@@ -258,6 +246,7 @@ impl Snapshot {
         Self {
             state: State::Checking,
             detail: String::new(),
+            progress: None,
             vm: None,
             podman: PodmanStatus::default(),
             openshell: OpenShellStatus::default(),
@@ -283,6 +272,7 @@ pub struct StatusFile {
     pub label: String,
     pub reason: Option<String>,
     pub detail: String,
+    pub progress: Option<Progress>,
     pub vm: Option<VmInfo>,
     pub podman: PodmanStatus,
     pub openshell: OpenShellStatus,
@@ -299,6 +289,7 @@ impl StatusFile {
             label: s.state.label(),
             reason: s.state.reason().map(String::from),
             detail: s.detail.clone(),
+            progress: s.progress.clone(),
             vm: s.vm.clone(),
             podman: s.podman.clone(),
             openshell: s.openshell.clone(),
@@ -324,10 +315,6 @@ mod tests {
         let t = vm.target().unwrap();
         assert_eq!(t.port, 40022);
         assert_eq!(t.podman_socket(), "/run/user/1000/podman/podman.sock");
-        assert_eq!(
-            t.podman_uri(),
-            "ssh://eric@127.0.0.1:40022/run/user/1000/podman/podman.sock"
-        );
     }
 
     #[test]

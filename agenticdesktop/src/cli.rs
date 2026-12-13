@@ -40,7 +40,8 @@ pub const USAGE: &str = "usage: agenticdesktop [command]
   podman <args>      run the VM's podman
   openshell <args>   run the VM's openshell
   launchers install|remove|status [DIR]
-                     podman and openshell launchers (default DIR: ~/.local/bin; on
+                     podman and openshell launchers (default DIR: ~/.local/share/agenticdesktop/bin,
+                     first on PATH in new shells; on
                      Windows the directory of this program): plain podman and
                      openshell then use the VM while the app is running
   --version          print the version

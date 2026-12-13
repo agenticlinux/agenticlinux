@@ -8,12 +8,15 @@
 //! writing only under /etc and /var/lib.
 
 use crate::config::GATEWAY_PORT;
+use crate::model::Progress;
+use std::collections::{HashMap, HashSet};
 
 /// First line of each script. The tests' fake vmmbox tells scripts apart by it.
 pub const PROBE_MARK: &str = "# agenticdesktop:probe";
+pub const SAMPLE_MARK: &str = "# agenticdesktop:sample";
+pub const LAYERS_MARK: &str = "# agenticdesktop:layers";
 pub const PODMAN_MARK: &str = "# agenticdesktop:podman";
 pub const OPENSHELL_MARK: &str = "# agenticdesktop:openshell";
-pub const CERTS_MARK: &str = "# agenticdesktop:certs";
 pub const KICK_MARK: &str = "# agenticdesktop:kick";
 pub const ISOLATE_MARK: &str = "# agenticdesktop:isolate";
 pub const PING_MARK: &str = "# agenticdesktop:ping";
@@ -76,6 +79,91 @@ echo "bootc=$(timeout 10 sudo -n bootc status --json 2>/dev/null | tr -d '\n')"
 exit 0
 "#
     )
+}
+
+/// The image being staged and the layers already in the guest's ostree repository: cheap, so it can
+/// run every few seconds.
+pub fn sample_script() -> String {
+    format!(
+        r#"{SAMPLE_MARK}
+echo "image=$(systemctl cat agenticlinux-stage 2>/dev/null | sed -n 's/^ExecStart=.* //p' | head -n 1)"
+sudo -n ls /sysroot/ostree/repo/refs/heads/ostree/container/blob 2>/dev/null | sed 's/^/have=/'
+exit 0
+"#
+    )
+}
+
+/// The layers of `image` and their sizes, from `skopeo inspect`.
+pub fn layers_script(image: &str) -> String {
+    format!(
+        r#"{LAYERS_MARK}
+timeout 30 skopeo inspect {}
+"#,
+        sh_quote(&format!("docker://{image}"))
+    )
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The layers an image is made of, by digest, and the sizes of their compressed blobs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layers {
+    sizes: HashMap<String, u64>,
+}
+
+impl Layers {
+    pub fn parse(skopeo_inspect: &str) -> Option<Layers> {
+        let v: serde_json::Value = serde_json::from_str(skopeo_inspect.trim()).ok()?;
+        let sizes: HashMap<String, u64> = v
+            .get("LayersData")?
+            .as_array()?
+            .iter()
+            .filter_map(|l| {
+                Some((
+                    l.get("Digest")?.as_str()?.to_string(),
+                    l.get("Size")?.as_u64()?,
+                ))
+            })
+            .collect();
+        (!sizes.is_empty()).then_some(Layers { sizes })
+    }
+
+    /// The bytes of the layers `have` holds (ostree names them `sha256_3A_<hex>`), of all of them.
+    pub fn progress(&self, have: &HashSet<String>) -> Progress {
+        let done = self
+            .sizes
+            .iter()
+            .filter(|(digest, _)| have.contains(&digest.replace(':', "_3A_")))
+            .map(|(_, size)| size)
+            .sum();
+        Progress {
+            done,
+            total: Some(self.sizes.values().sum()),
+        }
+    }
+}
+
+/// What `sample_script` printed.
+#[derive(Debug, Default, PartialEq)]
+pub struct Sample {
+    pub image: String,
+    pub have: HashSet<String>,
+}
+
+pub fn parse_sample(stdout: &str) -> Sample {
+    let mut s = Sample::default();
+    for line in stdout.lines() {
+        match line.split_once('=') {
+            Some(("image", v)) => s.image = v.trim().to_string(),
+            Some(("have", v)) => {
+                s.have.insert(v.trim().to_string());
+            }
+            _ => {}
+        }
+    }
+    s
 }
 
 /// Starts the stage service again (after `reset-failed` if it gave up).
@@ -173,6 +261,24 @@ put_boot /etc/systemd/system/user@$uid.service.d/50-agenticdesktop.conf <<EOF
 [Service]
 Environment=XDG_CONFIG_HOME=$root/config
 EOF
+# Rootless podman needs subordinate ids for the other owners in an image, and the host account has
+# none here: pulls like OpenShell's supervisor fail ("insufficient UIDs or GIDs in user namespace").
+user=$(id -un)
+subid=no
+for f in subuid subgid; do
+  if ! grep -q "^$user:" /etc/$f 2>/dev/null; then
+    start=$(awk -F: 'BEGIN {{ m = 100000 }} $2 + $3 > m {{ m = $2 + $3 }} END {{ print m }}' /etc/$f 2>/dev/null || echo 100000)
+    echo "$user:$start:65536" | sudo -n tee -a /etc/$f >/dev/null
+    subid=yes
+  fi
+done
+if [ "$subid" = yes ]; then
+  changed=yes
+  # A running user namespace keeps the old mapping until migrated.
+  if command -v podman >/dev/null 2>&1; then
+    (set -a; . "$root/podman.env"; set +a; podman system migrate >/dev/null 2>&1) || true
+  fi
+fi
 [ "$next_boot" = no ] || sudo -n systemctl daemon-reload >/dev/null 2>&1 || true
 if command -v restorecon >/dev/null 2>&1; then
   sudo -n restorecon -R {STATE_ROOT} /etc/containers/storage.rootless.conf.d /etc/systemd/user /etc/systemd/system /etc/systemd/system.conf.d /etc/systemd/user.conf.d >/dev/null 2>&1 || true
@@ -310,34 +416,6 @@ exit 0
     )
 }
 
-/// Prints the gateway's client certificates as `@@file <name>` sections, from its
-/// TLS directory or the CLI's copy in `$XDG_CONFIG_HOME`, never from the home.
-pub fn certs_script() -> String {
-    let env = load_env("openshell");
-    format!(
-        r#"{CERTS_MARK}
-{env}
-cfg=$XDG_CONFIG_HOME/openshell/gateways/openshell/mtls
-state=$OPENSHELL_LOCAL_TLS_DIR
-if [ -r "$state/ca.crt" ] && [ -r "$state/client/tls.crt" ] && [ -r "$state/client/tls.key" ]; then
-  ca=$state/ca.crt crt=$state/client/tls.crt key=$state/client/tls.key
-elif [ -r "$cfg/ca.crt" ] && [ -r "$cfg/tls.crt" ] && [ -r "$cfg/tls.key" ]; then
-  ca=$cfg/ca.crt crt=$cfg/tls.crt key=$cfg/tls.key
-else
-  echo "no OpenShell client certificates in $state or $cfg" >&2
-  exit 1
-fi
-for f in ca:"$ca" tls.crt:"$crt" tls.key:"$key"; do
-  name=${{f%%:*}}
-  case $name in ca) name=ca.crt ;; esac
-  echo "@@file $name"
-  cat "${{f#*:}}"
-  echo
-done
-"#
-    )
-}
-
 /// The probe's answers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Probe {
@@ -432,23 +510,6 @@ pub fn stage_outcome(p: &Probe) -> Stage {
         detail,
         idle: !busy && !p.staged,
     }
-}
-
-/// The files of `certs_script`'s output, as (name, contents).
-pub fn parse_certs(stdout: &str) -> Vec<(String, String)> {
-    let mut files: Vec<(String, String)> = Vec::new();
-    for line in stdout.lines() {
-        if let Some(name) = line.strip_prefix("@@file ") {
-            files.push((name.trim().to_string(), String::new()));
-        } else if let Some((_, body)) = files.last_mut() {
-            body.push_str(line);
-            body.push('\n');
-        }
-    }
-    for (_, body) in &mut files {
-        *body = format!("{}\n", body.trim_end());
-    }
-    files
 }
 
 #[cfg(test)]
@@ -552,26 +613,48 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
         assert_eq!(p, Probe::default());
     }
 
+    const INSPECT: &str = r#"{"Name":"docker.io/x/y","LayersData":[
+        {"MIMEType":"application/vnd.oci.image.layer.v1.tar+gzip","Digest":"sha256:aa","Size":100,"Annotations":null},
+        {"Digest":"sha256:bb","Size":300},
+        {"Digest":"sha256:cc","Size":600}]}"#;
+
     #[test]
-    fn certs_are_split_by_their_markers() {
-        let out = "@@file ca.crt\n-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n\n@@file tls.crt\nBBB\n\n@@file tls.key\nCCC\n\n";
-        let files = parse_certs(out);
-        let names: Vec<_> = files.iter().map(|f| f.0.as_str()).collect();
-        assert_eq!(names, ["ca.crt", "tls.crt", "tls.key"]);
-        assert_eq!(files[1].1, "BBB\n");
-        assert!(files[0].1.starts_with("-----BEGIN"));
+    fn progress_is_the_share_of_the_images_bytes_the_repository_holds() {
+        let layers = Layers::parse(INSPECT).unwrap();
+        let sample = parse_sample(
+            "image=docker.io/x/y:z\nhave=sha256_3A_aa\nhave=sha256_3A_cc\nhave=sha256_3A_other\nnoise\n",
+        );
+        assert_eq!(sample.image, "docker.io/x/y:z");
+        assert_eq!(
+            layers.progress(&sample.have),
+            Progress {
+                done: 700,
+                total: Some(1000)
+            }
+        );
+        assert_eq!(layers.progress(&HashSet::new()).done, 0);
+        assert!(Layers::parse("not json").is_none());
+        assert!(Layers::parse(r#"{"LayersData":[]}"#).is_none());
+        assert!(Layers::parse("{}").is_none());
+    }
+
+    #[test]
+    fn the_image_name_is_quoted_for_the_shell() {
+        assert_eq!(sh_quote("a'b"), "'a'\\''b'");
+        assert!(layers_script("x; reboot").contains("'docker://x; reboot'"));
     }
 
     #[test]
     fn every_script_has_its_mark_and_is_valid_shell_text() {
         for (script, mark) in [
             (probe_script(), PROBE_MARK),
+            (sample_script(), SAMPLE_MARK),
+            (layers_script("docker.io/x/y:z"), LAYERS_MARK),
             (isolate_script(), ISOLATE_MARK),
             (podman_script(false), PODMAN_MARK),
             (podman_script(true), PODMAN_MARK),
             (openshell_script(false), OPENSHELL_MARK),
             (openshell_script(true), OPENSHELL_MARK),
-            (certs_script(), CERTS_MARK),
             (kick_script(), KICK_MARK),
             (ping_script(), PING_MARK),
             (podman_log_script(), PODMAN_LOG_MARK),
@@ -743,12 +826,11 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
 
     #[test]
     fn no_script_looks_in_the_home_for_openshell_or_podman_data() {
-        for s in [openshell_script(false), certs_script(), podman_script(true)] {
+        for s in [openshell_script(false), podman_script(true)] {
             assert!(!s.contains("$HOME"), "{s}");
             assert!(!s.contains(".local/state"), "{s}");
             assert!(!s.contains(".config/openshell"), "{s}");
         }
-        assert!(certs_script().contains("$OPENSHELL_LOCAL_TLS_DIR"));
         assert!(openshell_script(false).contains("/var/lib/agenticdesktop/$(id -u)/openshell.env"));
     }
 
@@ -804,7 +886,8 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
                 std::fs::create_dir_all(&bin).unwrap();
                 std::fs::create_dir_all(&home).unwrap();
                 for tool in [
-                    "id", "mktemp", "cat", "cmp", "install", "dirname", "rm", "sh",
+                    "id", "mktemp", "cat", "cmp", "install", "dirname", "rm", "sh", "grep", "awk",
+                    "tee",
                 ] {
                     let from = ["/usr/bin", "/bin"]
                         .iter()
@@ -942,6 +1025,34 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
         }
 
         #[test]
+        fn the_user_gets_subordinate_ids_once_and_others_ranges_are_left_alone() {
+            let sb = Sandbox::new("gsh-subid");
+            let etc = sb.dir.join("etc");
+            std::fs::create_dir_all(&etc).unwrap();
+            std::fs::write(etc.join("subuid"), "other:100000:65536\n").unwrap();
+            let first = sb.run(&isolate_script(), &[]);
+            assert!(
+                first.status.success(),
+                "{}",
+                String::from_utf8_lossy(&first.stderr)
+            );
+            assert!(parse_isolation(&out(&first)), "a new range restarts podman");
+            let user = String::from_utf8_lossy(&sb.run("id -un", &[]).stdout)
+                .trim()
+                .to_string();
+            let uid = std::fs::read_to_string(etc.join("subuid")).unwrap();
+            assert!(uid.starts_with("other:100000:65536\n"), "{uid}");
+            assert!(uid.contains(&format!("{user}:165536:65536\n")), "{uid}");
+            let gid = std::fs::read_to_string(etc.join("subgid")).unwrap();
+            assert!(gid.contains(&format!("{user}:100000:65536\n")), "{gid}");
+            // Once: a second run adds nothing.
+            let second = sb.run(&isolate_script(), &[]);
+            assert!(!parse_isolation(&out(&second)), "{}", out(&second));
+            assert_eq!(std::fs::read_to_string(etc.join("subuid")).unwrap(), uid);
+            std::fs::remove_dir_all(&sb.dir).unwrap();
+        }
+
+        #[test]
         fn the_boot_drop_ins_are_written_once_and_say_when_they_apply() {
             let sb = Sandbox::new("gsh-faststop");
             let first = sb.run(&isolate_script(), &[]);
@@ -1024,61 +1135,6 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
                     .unwrap()
                     .contains("/data\n")
             );
-            std::fs::remove_dir_all(&sb.dir).unwrap();
-        }
-
-        #[test]
-        fn certs_come_from_the_guest_directory_and_never_from_the_home() {
-            let sb = Sandbox::new("gsh-certs");
-            // A host's own OpenShell certificates in the (shared) home.
-            let host = sb.home.join(".config/openshell/gateways/openshell/mtls");
-            std::fs::create_dir_all(&host).unwrap();
-            for f in ["ca.crt", "tls.crt", "tls.key"] {
-                std::fs::write(host.join(f), "HOST\n").unwrap();
-            }
-            // Not provisioned: an error, not the host's files.
-            let before = sb.run(&certs_script(), &[]);
-            assert!(!before.status.success());
-            assert!(!out(&before).contains("HOST"), "{}", out(&before));
-            assert!(String::from_utf8_lossy(&before.stderr).contains("not set up"));
-
-            let iso = sb.run(&isolate_script(), &[]);
-            assert!(
-                iso.status.success(),
-                "{}",
-                String::from_utf8_lossy(&iso.stderr)
-            );
-            let tls = sb.root().join("state/openshell/tls");
-            std::fs::create_dir_all(tls.join("client")).unwrap();
-            std::fs::write(tls.join("ca.crt"), "CA\n").unwrap();
-            std::fs::write(tls.join("client/tls.crt"), "CRT\n").unwrap();
-            std::fs::write(tls.join("client/tls.key"), "KEY\n").unwrap();
-            let got = sb.run(&certs_script(), &[]);
-            assert!(
-                got.status.success(),
-                "{}",
-                String::from_utf8_lossy(&got.stderr)
-            );
-            let files = parse_certs(&out(&got));
-            let body = |n: &str| files.iter().find(|f| f.0 == n).unwrap().1.clone();
-            assert_eq!(
-                (body("ca.crt"), body("tls.crt"), body("tls.key")),
-                ("CA\n".into(), "CRT\n".into(), "KEY\n".into())
-            );
-
-            // Without the gateway's own directory, the CLI's copy in the guest's config dir.
-            std::fs::remove_dir_all(&tls).unwrap();
-            let cfg = sb.root().join("config/openshell/gateways/openshell/mtls");
-            std::fs::create_dir_all(&cfg).unwrap();
-            for (f, v) in [
-                ("ca.crt", "CA2\n"),
-                ("tls.crt", "CRT2\n"),
-                ("tls.key", "KEY2\n"),
-            ] {
-                std::fs::write(cfg.join(f), v).unwrap();
-            }
-            let files = parse_certs(&out(&sb.run(&certs_script(), &[])));
-            assert_eq!(files.iter().find(|f| f.0 == "tls.crt").unwrap().1, "CRT2\n");
             std::fs::remove_dir_all(&sb.dir).unwrap();
         }
 

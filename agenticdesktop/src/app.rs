@@ -94,6 +94,8 @@ impl Observer for StatusFileObserver {
 
 pub struct App {
     pub handle: Handle,
+    /// Where the web UI is, when it could be served.
+    pub url: Option<String>,
     thread: JoinHandle<bool>,
 }
 
@@ -105,13 +107,15 @@ impl App {
         echo: bool,
         observers: Vec<Arc<dyn Observer>>,
     ) -> Result<App, String> {
-        Self::start_with(
+        let app = Self::start_with(
             cfg,
             Arc::new(LocatingDriver),
             Box::new(Tools::discover),
             echo,
             observers,
-        )
+        )?;
+        install_launchers();
+        Ok(app)
     }
 
     pub fn start_with(
@@ -167,6 +171,16 @@ impl App {
                 quit.quit();
             });
         }
+        let url = match crate::webui::start(handle.clone()) {
+            Ok(web) => {
+                info!("web UI: {}", web.url);
+                Some(web.url)
+            }
+            Err(e) => {
+                info!("no web UI: {e}");
+                None
+            }
+        };
         let thread = std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
@@ -175,7 +189,11 @@ impl App {
                 off
             })
             .map_err(|e| format!("cannot start the engine: {e}"))?;
-        Ok(App { handle, thread })
+        Ok(App {
+            handle,
+            url,
+            thread,
+        })
     }
 
     /// Blocks until the engine is done; returns whether the VM is off.
@@ -217,6 +235,21 @@ pub fn run_daemon(cfg: Config) -> i32 {
             eprintln!("agenticdesktop: {e}");
             1
         }
+    }
+}
+
+/// Puts the launchers where `launchers install` does, so `podman` and `openshell` in a terminal reach the VM.
+fn install_launchers() {
+    if cfg!(windows) || crate::tools::Own::current().packaged {
+        return;
+    }
+    let made = crate::launchers::default_dir().and_then(|dir| {
+        let program = crate::launchers::program()?;
+        crate::launchers::install_all(&dir, &program, crate::launchers::Layout::native())
+    });
+    match made {
+        Ok((_, said)) => info!("launchers: {}", said.trim().replace('\n', "; ")),
+        Err(e) => info!("launchers: {e}"),
     }
 }
 

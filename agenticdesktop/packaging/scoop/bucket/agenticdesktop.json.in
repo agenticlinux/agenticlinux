@@ -35,7 +35,7 @@
     "pre_install": "& \"$dir\\agenticdesktop.exe\" launchers install \"$dir\" | Out-Null",
     "pre_uninstall": "& \"$dir\\agenticdesktop.exe\" launchers remove \"$dir\" | Out-Null",
     "shortcuts": [
-        ["agenticdesktop-tray.exe", "AgenticLinux"]
+        ["agenticdesktop-tray.exe", "AgenticDesktop"]
     ],
     "notes": [
         "vmmbox comes from its own bucket: `scoop bucket add vmmbox https://github.com/ericcurtin/scoop-bucket` before installing.",

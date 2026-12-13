@@ -1,5 +1,5 @@
-//! macOS and Windows: a tray-icon on a tao event loop. The menu opens on a left
-//! click (and on a right click); a double click on Windows opens a terminal.
+//! macOS and Windows: a tray-icon on a tao event loop. The menu (Open, Quit) opens on a left
+//! click (and on a right click); a double click on Windows opens the web UI.
 
 use std::sync::{Arc, Mutex};
 
@@ -100,10 +100,10 @@ pub fn run(cfg: Config) -> ! {
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::DoubleClick {
                 button: MouseButton::Left,
                 ..
-            })) => crate::actions::perform(MenuId::Terminal, &app.handle),
+            })) => crate::actions::perform(MenuId::Open, &app.handle, app.url.as_deref()),
             Event::UserEvent(UserEvent::Menu(event)) => {
                 if let Some((id, _)) = items.iter().find(|(_, item)| *item.id() == event.id) {
-                    crate::actions::perform(*id, &app.handle);
+                    crate::actions::perform(*id, &app.handle, app.url.as_deref());
                 }
             }
             Event::UserEvent(UserEvent::State(snap)) => {

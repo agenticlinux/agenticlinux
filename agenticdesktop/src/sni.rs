@@ -1,5 +1,5 @@
-//! Linux: a StatusNotifierItem over D-Bus, with no GTK. A left click opens a
-//! terminal in the VM; the menu shows the state and updates with it.
+//! Linux: a StatusNotifierItem over D-Bus, with no GTK. A left click opens the web UI;
+//! the menu is Open and Quit.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -38,6 +38,7 @@ impl Observer for Forward {
 
 struct Tray {
     handle: Handle,
+    url: Option<String>,
     events: Sender<Event>,
     snap: Snapshot,
 }
@@ -48,7 +49,7 @@ impl ksni::Tray for Tray {
     }
 
     fn title(&self) -> String {
-        "AgenticLinux".into()
+        "AgenticDesktop".into()
     }
 
     fn status(&self) -> ksni::Status {
@@ -79,7 +80,7 @@ impl ksni::Tray for Tray {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        crate::actions::perform(MenuId::Terminal, &self.handle);
+        crate::actions::perform(MenuId::Open, &self.handle, self.url.as_deref());
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -124,6 +125,7 @@ pub fn run(cfg: Config) {
     };
     let tray = Tray {
         handle: app.handle.clone(),
+        url: app.url.clone(),
         events: events.clone(),
         snap: app.handle.snapshot(),
     };
@@ -142,7 +144,7 @@ pub fn run(cfg: Config) {
                     let _ = h.update(|t| t.snap = *snap);
                 }
             }
-            Event::Menu(id) => crate::actions::perform(id, &app.handle),
+            Event::Menu(id) => crate::actions::perform(id, &app.handle, app.url.as_deref()),
             Event::Done => break,
         }
     }

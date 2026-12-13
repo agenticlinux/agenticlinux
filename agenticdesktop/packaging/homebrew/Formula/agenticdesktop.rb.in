@@ -1,5 +1,5 @@
 # GENERATED FILE -- DO NOT EDIT. Rendered from agenticdesktop/packaging/homebrew/Formula/agenticdesktop.rb.in.
-# Linux only: macOS installs AgenticLinux.app from the cask of the same name.
+# Linux only: macOS installs AgenticDesktop.app from the cask of the same name.
 class Agenticdesktop < Formula
   desc "@DESCRIPTION@"
   homepage "https://github.com/@REPO@"

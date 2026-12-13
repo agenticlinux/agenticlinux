@@ -63,7 +63,9 @@ pub struct Entry {
     pub done: Done,
 }
 
-/// `~/.local/bin` on unix, the directory of the console program on Windows.
+/// Only the launchers live in `~/.local/share/agenticdesktop/bin` on unix, so nothing there is another
+/// program's and the directory can go ahead of everything else on `PATH`. On Windows: the directory of
+/// the console program.
 pub fn default_dir() -> Result<PathBuf, String> {
     if cfg!(windows) {
         let exe =
@@ -74,7 +76,7 @@ pub fn default_dir() -> Result<PathBuf, String> {
     } else {
         std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
-            .map(|h| PathBuf::from(h).join(".local").join("bin"))
+            .map(|h| PathBuf::from(h).join(".local/share/agenticdesktop/bin"))
             .ok_or_else(|| "HOME is not set: give a directory".into())
     }
 }
@@ -222,6 +224,122 @@ fn on_path(dir: &Path) -> bool {
     std::env::split_paths(&path).any(|d| d == dir || d.canonicalize().is_ok_and(|d| d == want))
 }
 
+const BEGIN: &str = "# >>> agenticdesktop >>>";
+const END: &str = "# <<< agenticdesktop <<<";
+
+/// `text` with the block that puts `dir` first on `PATH`: the one already there replaced, else added at the end.
+fn with_block(text: &str, dir: &str) -> Result<String, String> {
+    let block = format!("{BEGIN}\nexport PATH=\"{dir}:$PATH\"\n{END}\n");
+    let rest = without_block(text)?;
+    let sep = if rest.is_empty() || rest.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    Ok(format!("{rest}{sep}{block}"))
+}
+
+/// `text` without our block. Markers that do not make exactly one block, in order, are an error:
+/// guessing could cut what the user wrote between them.
+fn without_block(text: &str) -> Result<String, String> {
+    let (begins, ends) = (text.matches(BEGIN).count(), text.matches(END).count());
+    if (begins, ends) == (0, 0) {
+        return Ok(text.to_string());
+    }
+    match (text.find(BEGIN), text.find(END)) {
+        (Some(a), Some(b)) if (begins, ends) == (1, 1) && a < b => {
+            let after = &text[b + END.len()..];
+            let after = after.strip_prefix('\n').unwrap_or(after);
+            Ok(format!("{}{after}", &text[..a]))
+        }
+        _ => Err("its agenticdesktop markers are not one block: fix or remove them".into()),
+    }
+}
+
+/// The shells' startup files that exist, and `~/.zshrc` on a Mac. They are read after `path_helper`,
+/// which would put `/usr/local/bin` first again.
+fn rc_files() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+    else {
+        return Vec::new();
+    };
+    // zsh is the Mac's shell, whatever `SHELL` says here.
+    let zsh = cfg!(target_os = "macos") || std::env::var("SHELL").is_ok_and(|s| s.ends_with("zsh"));
+    [".zshrc", ".bashrc", ".bash_profile"]
+        .into_iter()
+        .map(|f| home.join(f))
+        .filter(|p| p.exists() || (zsh && p.ends_with(".zshrc")))
+        .collect()
+}
+
+/// Makes `dir` first on `PATH` in new shells (`install`), or stops doing it. Only our own block is touched.
+pub fn set_path(dir: &Path, install: bool) -> Vec<(PathBuf, Result<bool, String>)> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let shown = dir.to_string_lossy().replacen(&home, "$HOME", 1);
+    edit_files(rc_files(), &shown, install)
+}
+
+fn edit_files(
+    files: Vec<PathBuf>,
+    shown: &str,
+    install: bool,
+) -> Vec<(PathBuf, Result<bool, String>)> {
+    files
+        .into_iter()
+        .map(|file| {
+            // Unreadable (not UTF-8, say) is left alone: writing would drop what is there.
+            let old = match std::fs::read_to_string(&file) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return (file, Err(format!("not read: {e}"))),
+            };
+            let new = if install {
+                with_block(&old, shown)
+            } else {
+                without_block(&old)
+            };
+            let new = match new {
+                Ok(new) => new,
+                Err(e) => return (file, Err(e)),
+            };
+            let done = if new == old {
+                Ok(false)
+            } else {
+                std::fs::write(&file, new)
+                    .map(|()| true)
+                    .map_err(|e| e.to_string())
+            };
+            (file, done)
+        })
+        .collect()
+}
+
+/// Makes the launchers in `dir` and puts it first on `PATH` (unix); returns the entries and what to say.
+pub fn install_all(
+    dir: &Path,
+    program: &Path,
+    layout: Layout,
+) -> Result<(Vec<Entry>, String), String> {
+    let entries = install(dir, program, layout)?;
+    let mut said = render(&entries);
+    if cfg!(unix) {
+        said.push_str(&render_path(&set_path(dir, true)));
+    }
+    Ok((entries, said))
+}
+
+fn render_path(done: &[(PathBuf, Result<bool, String>)]) -> String {
+    done.iter()
+        .filter_map(|(file, r)| match r {
+            Ok(true) => Some(format!("{}: PATH updated\n", file.display())),
+            Ok(false) => None,
+            Err(e) => Some(format!("{}: not updated: {e}\n", file.display())),
+        })
+        .collect()
+}
+
 fn describe(done: &Done) -> String {
     match done {
         Done::Created => "created".into(),
@@ -287,11 +405,11 @@ pub fn run(action: Action, dir: Option<PathBuf>) -> i32 {
         let layout = Layout::native();
         Ok(match action {
             Action::Install => {
-                let entries = install(&dir, &program, layout)?;
-                print!("{}", render(&entries));
+                let (entries, said) = install_all(&dir, &program, layout)?;
+                print!("{said}");
                 if !on_path(&dir) {
                     println!(
-                        "{} is not on PATH: add it to use the launchers",
+                        "{} is not on PATH here yet: new terminals have it first",
                         dir.display()
                     );
                 }
@@ -308,6 +426,9 @@ pub fn run(action: Action, dir: Option<PathBuf>) -> i32 {
             Action::Remove => {
                 let entries = remove(&dir, &program, layout);
                 print!("{}", render(&entries));
+                if cfg!(unix) {
+                    print!("{}", render_path(&set_path(&dir, false)));
+                }
                 i32::from(entries.iter().any(|e| matches!(e.done, Done::Failed(_))))
             }
             Action::Status => {
@@ -341,6 +462,60 @@ pub fn run(action: Action, dir: Option<PathBuf>) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_startup_file_that_cannot_be_read_is_left_as_it_is() {
+        let dir = crate::files::scratch("rc-bytes");
+        let (bad, new) = (dir.join("bad"), dir.join("new"));
+        std::fs::write(&bad, b"alias x=\xff\xfe\n").unwrap();
+        let done = edit_files(vec![bad.clone(), new.clone()], "$HOME/b", true);
+        assert!(done[0].1.is_err());
+        assert_eq!(std::fs::read(&bad).unwrap(), b"alias x=\xff\xfe\n");
+        assert_eq!(done[1].1, Ok(true), "a missing file is made");
+        assert!(std::fs::read_to_string(&new).unwrap().contains(BEGIN));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_path_block_is_added_once_replaced_and_removed_without_touching_the_rest() {
+        let rc = "export A=1\nalias ll='ls -l'";
+        let with = with_block(rc, "$HOME/x/bin").unwrap();
+        assert!(with.starts_with("export A=1\nalias ll='ls -l'\n# >>> agenticdesktop >>>\n"));
+        assert!(with.ends_with("export PATH=\"$HOME/x/bin:$PATH\"\n# <<< agenticdesktop <<<\n"));
+        assert_eq!(
+            with_block(&with, "$HOME/x/bin").unwrap(),
+            with,
+            "idempotent"
+        );
+        let moved = with_block(&with, "$HOME/y/bin").unwrap();
+        assert_eq!(moved.matches(BEGIN).count(), 1);
+        assert!(moved.contains("$HOME/y/bin") && !moved.contains("$HOME/x/bin"));
+        assert_eq!(without_block(&with).unwrap(), format!("{rc}\n"));
+        assert_eq!(without_block("export A=1\n").unwrap(), "export A=1\n");
+        assert_eq!(
+            with_block("", "d").unwrap(),
+            "# >>> agenticdesktop >>>\nexport PATH=\"d:$PATH\"\n# <<< agenticdesktop <<<\n"
+        );
+        // Text after the block stays too.
+        let after = format!("{with}export B=2\n");
+        assert_eq!(
+            without_block(&after).unwrap(),
+            format!("{rc}\nexport B=2\n")
+        );
+    }
+
+    #[test]
+    fn markers_that_are_not_one_block_are_an_error_and_cut_nothing() {
+        for text in [
+            format!("{BEGIN}\nexport KEEP=1\n"),
+            format!("export KEEP=1\n{END}\n"),
+            format!("{END}\nexport KEEP=1\n{BEGIN}\n"),
+            format!("{BEGIN}\n{END}\n{BEGIN}\nexport KEEP=1\n{END}\n"),
+        ] {
+            assert!(with_block(&text, "d").is_err(), "{text}");
+            assert!(without_block(&text).is_err(), "{text}");
+        }
+    }
+
     use super::*;
     use crate::files::scratch;
 

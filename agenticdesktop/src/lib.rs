@@ -4,7 +4,6 @@
 pub mod actions;
 pub mod app;
 pub mod cli;
-pub mod clipboard;
 pub mod config;
 pub mod control;
 pub mod driver;
@@ -13,7 +12,6 @@ pub mod exes;
 pub mod files;
 pub mod forward;
 pub mod guest;
-pub mod host;
 pub mod icon;
 pub mod launcher;
 pub mod launchers;
@@ -21,16 +19,17 @@ pub mod log;
 pub mod model;
 pub mod ping;
 pub mod poweroff;
+pub mod pull;
 pub mod signals;
 #[cfg(target_os = "linux")]
 mod sni;
 pub mod ssh;
 pub mod status;
-pub mod terminal;
 pub mod tools;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tray;
 pub mod view;
+pub mod webui;
 
 /// Runs the tray app until it quits.
 pub fn run_tray(cfg: config::Config) {

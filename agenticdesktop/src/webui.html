@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>AgenticDesktop</title>
+<link rel="icon" href="/icon.png">
+<style>
+:root {
+  --bg: #0e1015; --card: #161920; --elevated: #191c24; --border: #1e2028; --border-strong: #2e3040;
+  --text: #bcbcc0; --strong: #f4f4f5; --muted: #8b8b94;
+  --ok: #22c55e; --warn: #f59e0b; --danger: #f87171; --off: #6b6f7b;
+  --track: rgba(255, 255, 255, .08); --code: #0e1015;
+  --fill: linear-gradient(90deg, #7c6cf8, #2bc4d9);
+  --radius: 10px;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f4f4f4; --card: #ffffff; --elevated: #ffffff; --border: #e4e4e7; --border-strong: #d4d4d8;
+    --text: #52525b; --strong: #18181b; --muted: #71717a;
+    --ok: #166534; --warn: #92400e; --danger: #b91c1c; --off: #a1a1aa;
+    --track: rgba(0, 0, 0, .07); --code: #f4f4f5;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 400 14px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
+header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 20px; background: var(--bg); border-bottom: 1px solid var(--border); }
+header img { width: 24px; height: 24px; }
+header .name { color: var(--strong); font-weight: 600; flex: 1; }
+.pill { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: 9999px; font-size: 12px; color: var(--strong); }
+main { max-width: 720px; margin: 0 auto; padding: 32px 20px 56px; display: grid; gap: 18px; }
+h1 { margin: 0; font-size: 20px; line-height: 1.3; color: var(--strong); font-weight: 600; }
+.lead { margin: 6px 0 0; color: var(--muted); max-width: 560px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
+.card.danger { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); background: color-mix(in srgb, var(--danger) 6%, var(--card)); }
+.card .row { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 10px 16px; }
+.card .row + .row { border-top: 1px solid var(--border); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--off); flex: none; }
+.dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.danger { background: var(--danger); }
+.dot.busy { animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+
+/* progress */
+.progress { padding: 16px; display: grid; gap: 10px; }
+.progress .head, .progress .foot { display: flex; justify-content: space-between; gap: 16px; font-variant-numeric: tabular-nums; }
+.progress .head { color: var(--strong); font-weight: 500; }
+.progress .foot { color: var(--muted); font-size: 12px; }
+.bar { position: relative; height: 6px; overflow: hidden; border-radius: 9999px; background: var(--track); }
+.bar > i { position: absolute; inset: 0; border-radius: inherit; background: var(--fill); transform-origin: left; transform: scaleX(0); transition: transform 1.1s linear; }
+.bar.wait > i { width: 35%; transform: none; transition: none; animation: slide 1.5s ease-in-out infinite; }
+@keyframes slide { from { left: -35%; } to { left: 100%; } }
+
+/* steps */
+.step { color: var(--muted); }
+.step .mark { width: 18px; height: 18px; flex: none; display: grid; place-items: center; border-radius: 50%; border: 1.5px solid var(--border-strong); font-size: 11px; line-height: 1; }
+.step.done { color: var(--text); } .step.done .mark { background: var(--ok); border-color: var(--ok); color: #fff; }
+.step.active { color: var(--strong); font-weight: 500; }
+.step.active .mark { border-color: var(--border-strong); border-top-color: var(--strong); animation: spin .9s linear infinite; }
+.step.failed { color: var(--danger); } .step.failed .mark { border-color: var(--danger); color: var(--danger); }
+.step .note { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted); }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* integrations */
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 18px; }
+.integration { min-width: 0; padding: 14px 16px 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; }
+.integration .title { display: flex; align-items: center; gap: 10px; color: var(--strong); font-weight: 600; }
+.integration .state { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted); }
+.integration > * { min-width: 0; }
+.integration p { margin: 0; color: var(--muted); }
+footer { color: var(--muted); font-size: 12px; text-align: center; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } .bar.wait > i { width: 100%; opacity: .5; } }
+</style>
+</head>
+<body>
+<header>
+  <img src="/icon.png" alt="">
+  <span class="name">AgenticDesktop</span>
+  <span class="pill"><span class="dot" id="pill-dot"></span><span id="pill-text">Connecting</span></span>
+</header>
+<main>
+  <div>
+    <h1 id="title">Connecting</h1>
+    <p class="lead" id="lead"></p>
+  </div>
+
+  <section class="card danger" id="error" hidden>
+    <div class="row"><span class="dot danger"></span><span id="error-text" style="word-break: break-word"></span></div>
+  </section>
+
+  <section class="card" id="setup" hidden>
+    <div class="progress" id="progress" hidden>
+      <div class="head"><span id="p-what"></span><span id="p-pct"></span></div>
+      <div class="bar" id="p-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i id="p-fill"></i></div>
+      <div class="foot"><span id="p-bytes"></span><span id="p-rate"></span></div>
+    </div>
+    <div id="steps"></div>
+  </section>
+
+  <div class="grid">
+    <section class="card integration" id="podman">
+      <div class="title"><span class="dot"></span>Podman<span class="state"></span></div>
+      <p></p>
+    </section>
+    <section class="card integration" id="openshell">
+      <div class="title"><span class="dot"></span>OpenShell<span class="state"></span></div>
+      <p></p>
+    </section>
+  </div>
+
+  <footer id="footer">This page is served by AgenticDesktop on this computer only.</footer>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const STEPS = [
+  "Download the VM image",
+  "Start the VM",
+  "Download AgenticLinux",
+  "Install AgenticLinux",
+  "Connect Podman and OpenShell",
+];
+const PILL = { checking: "Checking", pulling: "Downloading", starting: "Starting", staging: "Setting up", configuring: "Connecting", ready: "Ready", shutting_down: "Shutting down", stopped: "Stopped", error: "Error" };
+
+function size(n) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return (i > 1 ? n.toFixed(1) : Math.round(n)) + " " + units[i];
+}
+
+function span(s) {
+  s = Math.max(1, Math.round(s));
+  if (s >= 3600) return Math.floor(s / 3600) + " h " + Math.round(s % 3600 / 60) + " min";
+  if (s >= 60) return Math.round(s / 60) + " min";
+  return s + " s";
+}
+
+/* Bytes per second over the last 30 s of samples: steadier than the last two. */
+let window_ = [], key = "";
+function rate(key_, done) {
+  const now = performance.now();
+  if (key_ !== key || (window_.length && done < window_[window_.length - 1][1])) { window_ = []; key = key_; }
+  if (!window_.length || window_[window_.length - 1][1] !== done) window_.push([now, done]);
+  window_ = window_.filter(([t]) => now - t < 30000);
+  if (window_.length < 2) return null;
+  const [t0, d0] = window_[0], [t1, d1] = window_[window_.length - 1];
+  return t1 > t0 ? (d1 - d0) / ((t1 - t0) / 1000) : null;
+}
+
+/* Which step is under way, from the app's state and how far the download is. */
+function activeStep(s) {
+  switch (s.state) {
+    case "pulling": return 0;
+    case "starting": return 1;
+    case "staging": return s.progress && s.progress.total && s.progress.done >= s.progress.total ? 3 : 2;
+    case "configuring": return 4;
+    case "ready": case "shutting_down": case "stopped": return STEPS.length;
+    default: return null;
+  }
+}
+
+let lastStep = 0;
+
+function render(s) {
+  const active = activeStep(s);
+  if (active !== null) lastStep = active;
+  const failed = s.state === "error";
+  const tone = s.state === "ready" ? "ok" : failed ? "danger" : s.state === "stopped" ? "" : "warn";
+  const busy = !["ready", "error", "stopped"].includes(s.state);
+  $("pill-dot").className = "dot " + tone + (busy ? " busy" : "");
+  $("pill-text").textContent = PILL[s.state] || s.label;
+
+  const p = s.progress, known = p && p.total > 0;
+  const installing = s.state === "staging" && known && p.done >= p.total;
+  const copy = {
+    checking: ["Checking AgenticLinux", ""],
+    pulling: ["Downloading the VM image", "A one-time download. Setup keeps going if you close this page."],
+    starting: ["Starting the VM", "Booting AgenticLinux."],
+    staging: installing
+      ? ["Installing AgenticLinux", "Downloaded. It is being written to disk, and the VM restarts into it when that is done."]
+      : ["Downloading AgenticLinux", "The full operating system downloads inside the VM the first time. It keeps going if you close this page."],
+    configuring: ["Connecting Podman and OpenShell", "Almost there."],
+    ready: ["AgenticLinux is ready", "Podman and OpenShell on this computer are connected to the VM."],
+    shutting_down: ["Shutting down", "Powering the VM off."],
+    stopped: ["Stopped", "Start AgenticDesktop again to bring the VM back."],
+    error: ["Something went wrong", "AgenticDesktop will try again on its own."],
+  }[s.state] || [s.label, ""];
+  $("title").textContent = copy[0];
+  $("lead").textContent = copy[1];
+  $("lead").hidden = !copy[1];
+  document.title = (s.state === "ready" ? "" : (PILL[s.state] || "") + " · ") + "AgenticDesktop";
+
+  $("error").hidden = !failed;
+  $("error-text").textContent = s.reason || "";
+
+  const setup = busy || failed;
+  $("setup").hidden = !setup;
+  if (setup) {
+    const steps = $("steps");
+    if (steps.children.length !== STEPS.length) {
+      steps.replaceChildren(...STEPS.map(() => {
+        const row = document.createElement("div");
+        row.innerHTML = '<span class="mark"></span><span class="label"></span><span class="note"></span>';
+        return row;
+      }));
+    }
+    STEPS.forEach((label, i) => {
+      const row = steps.children[i];
+      const at = active === null ? lastStep : active;
+      const mode = i < at ? "done" : i === at ? (failed ? "failed" : "active") : "";
+      row.className = "row step " + mode;
+      row.children[0].textContent = mode === "done" ? "\u2713" : mode === "failed" ? "!" : "";
+      row.children[1].textContent = label;
+      row.children[2].textContent = "";
+    });
+  }
+
+  const showBar = s.state === "pulling" || s.state === "staging";
+  $("progress").hidden = !showBar;
+  if (showBar) {
+    const bar = $("p-bar");
+    $("p-what").textContent = s.state === "pulling" ? "Downloading the VM image" : installing ? "Installing" : "Downloading AgenticLinux";
+    if (known && !installing) {
+      const frac = Math.min(1, p.done / p.total);
+      bar.className = "bar";
+      bar.setAttribute("aria-valuenow", Math.round(frac * 100));
+      $("p-fill").style.transform = "scaleX(" + frac + ")";
+      $("p-pct").textContent = (frac < 0.1 ? (frac * 100).toFixed(1) : Math.round(frac * 100)) + "%";
+      $("p-bytes").textContent = size(p.done) + " of " + size(p.total);
+      const r = rate(s.state, p.done);
+      $("p-rate").textContent = r > 0 ? size(r) + "/s \u00b7 " + span((p.total - p.done) / r) + " left" : "";
+    } else {
+      bar.className = "bar wait";
+      bar.removeAttribute("aria-valuenow");
+      $("p-pct").textContent = "";
+      $("p-bytes").textContent = installing ? size(p.total) + " downloaded"
+        : p ? size(p.done) + " so far" : s.state === "pulling" ? "Contacting the server" : "Checking how much there is to download";
+      $("p-rate").textContent = installing ? "this can take a few minutes" : "";
+    }
+  }
+
+  for (const k of ["podman", "openshell"]) {
+    const ready = s[k].ready, card = $(k);
+    const waiting = !ready && !["ready", "error", "stopped"].includes(s.state);
+    card.querySelector(".dot").className = "dot " + (ready ? "ok" : waiting ? "warn busy" : s.state === "ready" ? "danger" : "");
+    card.querySelector(".state").textContent = ready ? "Ready" : waiting ? "Waiting for the VM" : "Not ready";
+    const p = card.querySelector("p");
+    p.textContent = ready ? "Run " + k + " in a terminal." : "";
+    p.hidden = !ready;
+  }
+  if (s.version) $("footer").textContent = "AgenticDesktop " + s.version + " \u00b7 served on this computer only";
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/status", { cache: "no-store" });
+    render(await r.json());
+  } catch {
+    $("pill-dot").className = "dot";
+    $("pill-text").textContent = "Not running";
+    $("title").textContent = "AgenticDesktop is not running";
+    $("lead").textContent = "Open it again to see its status here.";
+    $("lead").hidden = false;
+    $("setup").hidden = $("error").hidden = true;
+  }
+  setTimeout(poll, 1000);
+}
+poll();
+</script>
+</body>
+</html>

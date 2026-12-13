@@ -613,6 +613,9 @@ pub mod fake {
         pub staging_polls: u32,
         /// The full OS is booted on the next boot.
         pub boot_into_full: bool,
+        /// The layers of the image being staged (digest, size), and how many of them the guest holds.
+        pub layers: Vec<(String, u64)>,
+        pub layers_held: usize,
         pub fail_boot: Option<String>,
         pub fail_exec: Option<String>,
         pub stage_failed: bool,
@@ -892,8 +895,20 @@ pub mod fake {
                     if s.full_os { "full" } else { "cloud" }
                 ));
             }
-            if script.contains(crate::guest::CERTS_MARK) {
-                return ok("@@file ca.crt\nCA\n@@file tls.crt\nCRT\n@@file tls.key\nKEY\n".into());
+            if script.contains(crate::guest::SAMPLE_MARK) {
+                let held = s.layers.iter().take(s.layers_held);
+                let have: String = held
+                    .map(|(d, _)| format!("have={}\n", d.replace(':', "_3A_")))
+                    .collect();
+                return ok(format!("image=docker.io/x/agenticlinux:base\n{have}"));
+            }
+            if script.contains(crate::guest::LAYERS_MARK) {
+                let layers: Vec<String> = s
+                    .layers
+                    .iter()
+                    .map(|(d, n)| format!(r#"{{"Digest":"{d}","Size":{n}}}"#))
+                    .collect();
+                return ok(format!(r#"{{"LayersData":[{}]}}"#, layers.join(",")));
             }
             ok(String::new())
         }
