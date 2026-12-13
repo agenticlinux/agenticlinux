@@ -582,7 +582,11 @@ pub fn terminate_qemu(pid: u32, _hard: bool) -> Result<(), Error> {
 }
 
 /// `vmmbox run <image> <argv...>` on this terminal; returns the command's exit code.
-pub fn interactive(exe: &std::path::Path, image: &str, argv: &[String]) -> std::io::Result<i32> {
+pub fn interactive(
+    exe: &std::path::Path,
+    image: &str,
+    argv: &[std::ffi::OsString],
+) -> std::io::Result<i32> {
     let status = Command::new(exe)
         .arg("run")
         .arg(image)

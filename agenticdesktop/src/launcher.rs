@@ -113,10 +113,6 @@ pub fn run(tool: Tool, args: Vec<std::ffi::OsString>) -> i32 {
     let cfg = Config::from_env();
     match app_state(&cfg.files) {
         AppState::Ready => {
-            let args = args
-                .iter()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
             swallow_ctrl_c();
             crate::cli::run(
                 match tool {

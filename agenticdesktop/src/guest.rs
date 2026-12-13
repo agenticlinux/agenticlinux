@@ -10,6 +10,7 @@
 use crate::config::GATEWAY_PORT;
 use crate::model::Progress;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 
 /// First line of each script. The tests' fake vmmbox tells scripts apart by it.
 pub const PROBE_MARK: &str = "# agenticdesktop:probe";
@@ -53,11 +54,11 @@ set -a; . "$agd_env"; set +a"#
 
 /// The argv of `vmmbox run <image> ...` that runs the guest's `tool` with `args`
 /// verbatim, in the isolated environment of [`isolate_script`].
-pub fn tool_argv(tool: &str, args: &[String]) -> Vec<String> {
+pub fn tool_argv(tool: &str, args: &[OsString]) -> Vec<OsString> {
     let script = format!("{}\nexec {tool} \"$@\"", load_env(tool));
     ["sh", "-c", &script, "agenticdesktop"]
         .into_iter()
-        .map(String::from)
+        .map(OsString::from)
         .chain(args.iter().cloned())
         .collect()
 }
@@ -843,14 +844,23 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
         assert_eq!(&argv[..2], ["sh", "-c"]);
         assert_eq!(
             &argv[3..],
-            ["agenticdesktop", "sandbox", "list", "a b"].map(String::from)
+            ["agenticdesktop", "sandbox", "list", "a b"].map(OsString::from)
         );
-        let script = &argv[2];
+        let script = argv[2].to_str().unwrap();
         assert!(script.contains("/var/lib/agenticdesktop/$(id -u)/openshell.env"));
         assert!(script.ends_with("exec openshell \"$@\""));
         let podman = tool_argv("podman", &[]);
-        assert!(podman[2].contains("/podman.env"));
-        assert!(podman[2].ends_with("exec podman \"$@\""));
+        assert!(podman[2].to_str().unwrap().contains("/podman.env"));
+        assert!(podman[2].to_str().unwrap().ends_with("exec podman \"$@\""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_passthrough_keeps_non_utf8_arguments() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = OsString::from_vec(b"/tmp/f\xffo".to_vec());
+        let argv = tool_argv("podman", std::slice::from_ref(&bad));
+        assert_eq!(argv[4], bad);
     }
 
     // The scripts run in the Linux guest (GNU tools): not where BSD ones differ.
@@ -1160,7 +1170,7 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
                 .unwrap();
             assert!(sb.run(&isolate_script(), &[]).status.success());
             let argv = tool_argv("podman", &[]);
-            let o = sb.run(&argv[2], &[]);
+            let o = sb.run(argv[2].to_str().unwrap(), &[]);
             let root = sb.root();
             let text = out(&o);
             assert!(
@@ -1188,7 +1198,7 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
                 .status()
                 .unwrap();
             let args = [
-                "sandbox".to_string(),
+                OsString::from("sandbox"),
                 "a b".into(),
                 "$HOME".into(),
                 "".into(),
@@ -1196,8 +1206,11 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
             let argv = tool_argv("openshell", &args);
             let run = |sb: &Sandbox| {
                 sb.run(
-                    &argv[2],
-                    &argv[3..].iter().map(String::as_str).collect::<Vec<_>>(),
+                    argv[2].to_str().unwrap(),
+                    &argv[3..]
+                        .iter()
+                        .map(|a| a.to_str().unwrap())
+                        .collect::<Vec<_>>(),
                 )
             };
 
