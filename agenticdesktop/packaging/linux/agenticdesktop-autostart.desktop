@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=AgenticLinux
+Name=AgenticDesktop
 Comment=Start the AgenticLinux VM and its tray icon at login
 Exec=@BINDIR@/agenticdesktop
 Icon=agenticdesktop

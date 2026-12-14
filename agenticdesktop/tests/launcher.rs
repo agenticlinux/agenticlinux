@@ -1,6 +1,7 @@
 //! The real binary started as `podman` and `openshell` (links to it, as `launchers
 //! install` makes them) in front of fake host clients (shell scripts that print their
-//! arguments), with a fake status file and instance lock standing in for the running app.
+//! arguments: they must never run), with a fake status file and instance lock standing in for
+//! the running app.
 
 #![cfg(unix)]
 
@@ -35,7 +36,7 @@ impl Rig {
             std::os::unix::fs::symlink(EXE, dir.join("launchers").join(tool)).unwrap();
             script(
                 &dir.join("host").join(tool),
-                "#!/bin/sh\necho \"ARGV: $*\"\necho \"LAUNCHER=${AGENTICDESKTOP_LAUNCHER-unset}\"\n",
+                "#!/bin/sh\necho \"ARGV: $*\"\n",
             );
         }
         script(&dir.join("vmmbox"), "#!/bin/sh\necho \"VMMBOX $*\"\n");
@@ -80,13 +81,7 @@ impl Rig {
         .env(STATE_DIR_ENV, self.state_dir())
         .env("HOME", &self.dir)
         .env("AGENTICDESKTOP_VMMBOX", self.dir.join("vmmbox"))
-        .env_remove("AGENTICDESKTOP_PODMAN")
-        .env_remove("AGENTICDESKTOP_OPENSHELL")
-        .env_remove("AGENTICDESKTOP_LAUNCHER")
-        .env_remove("AGENTICDESKTOP_IMAGE")
-        .env_remove("CONTAINER_HOST")
-        .env_remove("CONTAINER_CONNECTION")
-        .env_remove("OPENSHELL_GATEWAY");
+        .env_remove("AGENTICDESKTOP_IMAGE");
         cmd
     }
 }
@@ -104,184 +99,89 @@ fn text(out: &Output) -> (String, String) {
     )
 }
 
+/// What a launcher ran, whichever tool it is: the VM's own (through vmmbox), never a host client.
+fn runs_the_vms_tool(stdout: &str, tool: &str, args: &str) {
+    assert!(
+        stdout.starts_with("VMMBOX run agenticlinux sh -c "),
+        "{stdout}"
+    );
+    assert!(stdout.contains(&format!("exec {tool}")), "{stdout}");
+    assert!(
+        stdout
+            .trim_end()
+            .ends_with(&format!("agenticdesktop {args}")),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("ARGV:"), "a host client ran: {stdout}");
+}
+
 #[test]
-fn a_ready_app_gets_the_connection_first() {
+fn a_ready_app_runs_the_vms_own_tool_whatever_the_host_has() {
     let mut rig = Rig::new("ready");
     rig.app("ready");
     let out = rig.launcher("podman").args(["ps", "-a"]).output().unwrap();
     let (stdout, stderr) = text(&out);
     assert!(out.status.success(), "{stderr}");
-    assert!(
-        stdout.contains("ARGV: --connection agenticdesktop ps -a\n"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("LAUNCHER=1\n"), "{stdout}");
-    assert_eq!(stderr, "");
+    runs_the_vms_tool(&stdout, "podman", "ps -a");
 
     let out = rig
         .launcher("openshell")
         .args(["sandbox", "list"])
         .output()
         .unwrap();
-    let (stdout, _) = text(&out);
-    assert!(
-        stdout.contains("ARGV: --gateway agenticdesktop sandbox list\n"),
-        "{stdout}"
-    );
-}
+    runs_the_vms_tool(&text(&out).0, "openshell", "sandbox list");
 
-#[test]
-fn an_app_that_is_not_running_leaves_the_arguments_alone() {
-    let rig = Rig::new("stopped");
-    let out = rig.launcher("podman").args(["ps", "-a"]).output().unwrap();
-    let (stdout, stderr) = text(&out);
-    assert!(out.status.success(), "{stderr}");
-    assert!(stdout.contains("ARGV: ps -a\n"), "{stdout}");
-    assert_eq!(
-        stderr, "",
-        "nothing is said when the app is simply not running"
-    );
-}
-
-#[test]
-fn a_stale_status_file_is_not_an_app() {
-    let rig = Rig::new("stale");
-    let files = rig.files();
-    files.prepare().unwrap();
-    let file = StatusFile {
-        pid: std::process::id(),
-        state: "ready".into(),
-        ..Default::default()
-    };
-    files
-        .write(&files.status(), &serde_json::to_vec(&file).unwrap())
-        .unwrap();
-    let out = rig.launcher("podman").arg("ps").output().unwrap();
-    assert!(text(&out).0.contains("ARGV: ps\n"));
-}
-
-#[test]
-fn an_app_that_is_not_ready_says_so_once_and_runs_the_local_client() {
-    let mut rig = Rig::new("staging");
-    rig.app("staging");
-    let out = rig.launcher("podman").arg("ps").output().unwrap();
-    let (stdout, stderr) = text(&out);
-    assert!(stdout.contains("ARGV: ps\n"), "{stdout}");
-    assert_eq!(
-        stderr,
-        "agenticdesktop: the VM is staging, using the local podman\n"
-    );
-}
-
-#[test]
-fn a_destination_the_user_chose_is_left_alone() {
-    let mut rig = Rig::new("chosen");
-    rig.app("ready");
+    // Nothing is inserted or left out: what the user typed is what the VM's tool gets.
     let out = rig
         .launcher("podman")
         .args(["--connection", "mine", "ps"])
-        .output()
-        .unwrap();
-    assert!(text(&out).0.contains("ARGV: --connection mine ps\n"));
-
-    let out = rig
-        .launcher("podman")
-        .arg("ps")
         .env("CONTAINER_HOST", "ssh://x")
         .output()
         .unwrap();
-    assert!(text(&out).0.contains("ARGV: ps\n"));
-
-    let out = rig
-        .launcher("openshell")
-        .arg("status")
-        .env("OPENSHELL_GATEWAY", "mine")
-        .output()
-        .unwrap();
-    assert!(text(&out).0.contains("ARGV: status\n"));
-
+    runs_the_vms_tool(&text(&out).0, "podman", "--connection mine ps");
     let out = rig.launcher("podman").arg("--version").output().unwrap();
-    assert!(text(&out).0.contains("ARGV: --version\n"));
+    runs_the_vms_tool(&text(&out).0, "podman", "--version");
 }
 
 #[test]
-fn no_client_and_no_app_is_an_error_that_says_how_to_start() {
-    let rig = Rig::new("nothing");
-    for tool in ["podman", "openshell"] {
-        let upper = format!("AGENTICDESKTOP_{}", tool.to_uppercase());
-        let out = rig
-            .launcher(tool)
-            .arg("ps")
-            .env(upper, "none")
-            .output()
+fn without_a_ready_app_the_launcher_says_so_and_runs_nothing() {
+    let mut staging = Rig::new("staging");
+    staging.app("staging");
+    let stopped = Rig::new("stopped");
+    let stale = Rig::new("stale");
+    {
+        // A status file nobody holds the lock for is a dead app's.
+        let files = stale.files();
+        files.prepare().unwrap();
+        let file = StatusFile {
+            pid: std::process::id(),
+            state: "ready".into(),
+            ..Default::default()
+        };
+        files
+            .write(&files.status(), &serde_json::to_vec(&file).unwrap())
             .unwrap();
-        let (stdout, stderr) = text(&out);
-        assert_eq!(out.status.code(), Some(1), "{tool}");
-        assert_eq!(stdout, "");
-        assert!(stderr.contains("agenticdesktop is not running"), "{stderr}");
-        assert!(
-            stderr.contains("Start it from the tray, or run: agenticdesktop start"),
-            "{stderr}"
-        );
     }
-}
-
-#[test]
-fn no_client_and_a_ready_app_runs_the_vms_own_tool() {
-    let mut rig = Rig::new("vm");
-    rig.app("ready");
-    let out = rig
-        .launcher("podman")
-        .args(["ps", "-a"])
-        .env("AGENTICDESKTOP_PODMAN", "none")
-        .output()
-        .unwrap();
-    let (stdout, stderr) = text(&out);
-    assert!(out.status.success(), "{stderr}");
-    assert!(
-        stdout.starts_with("VMMBOX run agenticlinux sh -c "),
-        "{stdout}"
-    );
-    assert!(stdout.contains("exec podman"), "{stdout}");
-    assert!(
-        stdout.trim_end().ends_with("agenticdesktop ps -a"),
-        "{stdout}"
-    );
-}
-
-#[test]
-fn a_launcher_that_finds_itself_stops_instead_of_looping() {
-    let mut rig = Rig::new("loop");
-    rig.app("ready");
-    // Named as the client, a launcher is run again and again until the guard ends it.
-    let me = rig.dir.join("launchers/podman");
-    let out = rig
-        .launcher("podman")
-        .arg("ps")
-        .env("AGENTICDESKTOP_PODMAN", &me)
-        .output()
-        .unwrap();
-    let (_, stderr) = text(&out);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("launcher ran itself"), "{stderr}");
-    assert!(stderr.contains("AGENTICDESKTOP_PODMAN"), "{stderr}");
-
-    // And the variable a parent launcher left is what it counts.
-    let out = rig
-        .launcher("openshell")
-        .arg("status")
-        .env("AGENTICDESKTOP_LAUNCHER", "4")
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out).1.contains("launcher ran itself"));
-    let out = rig
-        .launcher("openshell")
-        .arg("status")
-        .env("AGENTICDESKTOP_LAUNCHER", "1")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "a nested call is fine");
+    for (rig, state) in [
+        (&staging, "staging"),
+        (&stopped, "stopped"),
+        (&stale, "stopped"),
+    ] {
+        for tool in ["podman", "openshell"] {
+            let out = rig.launcher(tool).arg("ps").output().unwrap();
+            let (stdout, stderr) = text(&out);
+            assert_eq!(out.status.code(), Some(1), "{tool} {state}");
+            assert_eq!(stdout, "", "no client ran");
+            assert!(
+                stderr.contains(&format!("agenticdesktop is not running (state: {state})")),
+                "{stderr}"
+            );
+            assert!(
+                stderr.contains("Start it from the tray, or run: agenticdesktop start"),
+                "{stderr}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -302,7 +202,7 @@ fn the_normal_command_line_is_unchanged() {
 #[test]
 fn launchers_install_makes_links_that_work_and_status_sees_them() {
     let rig = Rig::new("install");
-    let bin = rig.dir.join("home/.local/bin");
+    let bin = rig.dir.join("home/.local/share/agenticdesktop/bin");
     let run = |args: &[&str]| {
         Command::new(EXE)
             .args(args)
@@ -322,18 +222,17 @@ fn launchers_install_makes_links_that_work_and_status_sees_them() {
     let status = text(&run(&["launchers", "status"])).0;
     assert!(status.contains("podman: launcher (current)"), "{status}");
 
-    // The installed launcher is the program under another name.
+    // The installed launcher is the program under another name: with no app it says so.
     let out = Command::new(bin.join("podman"))
         .arg("ps")
-        .env(
-            "PATH",
-            format!("{}:{}", bin.display(), rig.dir.join("host").display()),
-        )
         .env(STATE_DIR_ENV, rig.state_dir())
-        .env_remove("AGENTICDESKTOP_PODMAN")
         .output()
         .unwrap();
-    assert!(text(&out).0.contains("ARGV: ps\n"), "{:?}", text(&out));
+    assert!(
+        text(&out).1.contains("agenticdesktop is not running"),
+        "{:?}",
+        text(&out)
+    );
 
     // A host's own podman in the way is refused, with exit 1.
     std::fs::remove_file(bin.join("openshell")).unwrap();

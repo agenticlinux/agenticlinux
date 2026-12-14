@@ -1,4 +1,5 @@
-//! The icons, drawn pixel by pixel so nothing binary lives in git: a rounded square in the state's colour with a white `>_`.
+//! The icons, drawn pixel by pixel so nothing binary lives in git: the AgenticLinux robot (the logo,
+//! `agenticlinux-logo.svg`, redrawn here from its shapes), and in the tray a dot in the state's colour.
 //! `agenticdesktop --write-icons <dir>` writes PNGs of every size packaging needs.
 
 use crate::model::State;
@@ -51,79 +52,166 @@ impl IconState {
     }
 }
 
-/// The colour of the application icon: indigo, not a state.
-const APP: [f32; 3] = [0x3b as f32, 0x4f as f32, 0xc9 as f32];
-
 /// Sizes of the application icon: Linux hicolor, macOS iconset, Windows .ico
 /// and the MSIX logos (44, 50, 150).
 pub const APP_SIZES: [u32; 13] = [16, 22, 24, 32, 44, 48, 50, 64, 128, 150, 256, 512, 1024];
 
 pub const TRAY_SIZES: [u32; 2] = [32, 64];
 
-fn dist_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
-    let (abx, aby) = (b.0 - a.0, b.1 - a.1);
-    let (apx, apy) = (p.0 - a.0, p.1 - a.1);
-    let t = ((apx * abx + apy * aby) / (abx * abx + aby * aby)).clamp(0.0, 1.0);
-    let (cx, cy) = (a.0 + t * abx, a.1 + t * aby);
-    ((p.0 - cx).powi(2) + (p.1 - cy).powi(2)).sqrt()
+/// A colour with alpha (straight), 0 to 1 per channel.
+type Rgba = [f32; 4];
+
+const INK: [f32; 3] = [0x2b as f32, 0x2f as f32, 0x4a as f32];
+const SCREEN: [f32; 3] = [0x1b as f32, 0x1e as f32, 0x38 as f32];
+const EYE: [f32; 3] = [0x7c as f32, 0xf2 as f32, 0xe8 as f32];
+const BLUSH: [f32; 3] = [0xff as f32, 0x8f as f32, 0xab as f32];
+
+fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [0, 1, 2].map(|i| f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t)
 }
 
-/// Whether the point (unit square) is inside the rounded square.
-fn in_tile(x: f32, y: f32) -> bool {
-    let (margin, radius) = (0.04f32, 0.22f32);
-    let (cx, cy) = ((x - 0.5).abs(), (y - 0.5).abs());
-    let half = 0.5 - margin - radius;
-    let (dx, dy) = ((cx - half).max(0.0), (cy - half).max(0.0));
-    cx <= 0.5 - margin && cy <= 0.5 - margin && (dx * dx + dy * dy).sqrt() <= radius
+fn in_rrect(x: f32, y: f32, (x0, y0, w, h, r): (f32, f32, f32, f32, f32)) -> bool {
+    let (dx, dy) = (
+        ((x - x0 - w / 2.0).abs() - (w / 2.0 - r)).max(0.0),
+        ((y - y0 - h / 2.0).abs() - (h / 2.0 - r)).max(0.0),
+    );
+    x >= x0 && x <= x0 + w && y >= y0 && y <= y0 + h && dx * dx + dy * dy <= r * r
 }
 
-/// Whether the point is on the white glyph: a chevron and an underscore.
-fn on_glyph(x: f32, y: f32) -> bool {
-    let half = 0.058;
-    let p = (x, y);
-    dist_to_segment(p, (0.29, 0.33), (0.48, 0.50)) <= half
-        || dist_to_segment(p, (0.48, 0.50), (0.29, 0.67)) <= half
-        || dist_to_segment(p, (0.55, 0.68), (0.72, 0.68)) <= half
+fn dist(x: f32, y: f32, cx: f32, cy: f32) -> f32 {
+    ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()
 }
 
-/// RGBA pixels (straight alpha) of a `size` px icon, 4x4 supersampled.
-pub fn render(colour: [f32; 3], size: u32) -> Vec<u8> {
-    const SS: u32 = 4;
+/// Distance from the point to the logo's smile: the quadratic curve M100 164 Q128 186 156 164.
+fn smile_distance(x: f32, y: f32) -> f32 {
+    const STEPS: u32 = 24;
+    let at = |t: f32| {
+        let u = 1.0 - t;
+        (
+            u * u * 100.0 + 2.0 * u * t * 128.0 + t * t * 156.0,
+            u * u * 164.0 + 2.0 * u * t * 186.0 + t * t * 164.0,
+        )
+    };
+    (0..STEPS)
+        .map(|i| {
+            let (a, b) = (
+                at(i as f32 / STEPS as f32),
+                at((i + 1) as f32 / STEPS as f32),
+            );
+            let (abx, aby) = (b.0 - a.0, b.1 - a.1);
+            let t = (((x - a.0) * abx + (y - a.1) * aby) / (abx * abx + aby * aby)).clamp(0.0, 1.0);
+            dist(x, y, a.0 + t * abx, a.1 + t * aby)
+        })
+        .fold(f32::MAX, f32::min)
+}
+
+/// The logo's colour at a point of its 256 x 256 canvas, painted in the SVG's order; `None` where nothing is.
+fn robot(x: f32, y: f32) -> Option<Rgba> {
+    let mut out: Option<Rgba> = None;
+    let mut paint = |c: [f32; 3], a: f32| {
+        out = Some(match out {
+            None => [c[0], c[1], c[2], a],
+            Some(o) => {
+                let alpha = a + o[3] * (1.0 - a);
+                let [r, g, b] = [0, 1, 2].map(|i| (c[i] * a + o[i] * o[3] * (1.0 - a)) / alpha);
+                [r, g, b, alpha]
+            }
+        });
+    };
+    if in_rrect(x, y, (122.0, 26.0, 12.0, 34.0, 6.0)) {
+        paint(INK, 1.0);
+    }
+    let glow = dist(x, y, 128.0, 24.0) / 13.0;
+    if glow <= 1.0 {
+        paint(mix([0xff, 0xd0, 0x6b], [0xff, 0xb3, 0x47], glow), 1.0);
+    }
+    if in_rrect(x, y, (10.0, 112.0, 20.0, 56.0, 10.0))
+        || in_rrect(x, y, (226.0, 112.0, 20.0, 56.0, 10.0))
+    {
+        paint(INK, 1.0);
+    }
+    if in_rrect(x, y, (26.0, 56.0, 204.0, 172.0, 48.0)) {
+        paint(
+            mix(
+                [0x7c, 0x6c, 0xf8],
+                [0x2b, 0xc4, 0xd9],
+                ((x - 26.0) / 204.0 + (y - 56.0) / 172.0) / 2.0,
+            ),
+            1.0,
+        );
+    }
+    if in_rrect(x, y, (50.0, 82.0, 156.0, 120.0, 32.0)) {
+        paint(SCREEN, 1.0);
+    }
+    for cx in [98.0, 158.0] {
+        if dist(x, y, cx, 130.0) <= 17.0 {
+            paint(EYE, 1.0);
+        }
+        if dist(x, y, cx + 6.0, 124.0) <= 5.5 {
+            paint([255.0; 3], 1.0);
+        }
+    }
+    if smile_distance(x, y) <= 4.5 {
+        paint(EYE, 1.0);
+    }
+    for cx in [72.0, 184.0] {
+        if dist(x, y, cx, 158.0) <= 7.0 {
+            paint(BLUSH, 0.85);
+        }
+    }
+    out
+}
+
+/// What the tray adds to the robot: a dot in the state's colour in the lower right corner, on a white ring.
+fn badge(x: f32, y: f32, colour: [f32; 3]) -> Option<Rgba> {
+    let d = dist(x, y, 206.0, 212.0);
+    (d <= 46.0).then(|| {
+        if d <= 34.0 {
+            [colour[0], colour[1], colour[2], 1.0]
+        } else {
+            [255.0, 255.0, 255.0, 1.0]
+        }
+    })
+}
+
+/// RGBA pixels (straight alpha) of a `size` px icon, 4x4 supersampled (2x2 from 512 px up).
+fn render(size: u32, dot: Option<[f32; 3]>) -> Vec<u8> {
+    let ss = if size >= 512 { 2 } else { 4 };
     let mut out = Vec::with_capacity((size * size * 4) as usize);
     for py in 0..size {
         for px in 0..size {
             let (mut a, mut rgb) = (0.0f32, [0.0f32; 3]);
-            for sy in 0..SS {
-                for sx in 0..SS {
-                    let x = (px * SS + sx) as f32 / (size * SS) as f32 + 0.5 / (size * SS) as f32;
-                    let y = (py * SS + sy) as f32 / (size * SS) as f32 + 0.5 / (size * SS) as f32;
-                    if !in_tile(x, y) {
+            for sy in 0..ss {
+                for sx in 0..ss {
+                    // The logo's drawing is 256 wide and its content 11 to 228 high: centred in the square.
+                    let x = (px * ss + sx) as f32 / (size * ss) as f32 * 256.0;
+                    let y = (py * ss + sy) as f32 / (size * ss) as f32 * 256.0 - 8.0;
+                    let Some(c) = dot.and_then(|c| badge(x, y, c)).or_else(|| robot(x, y)) else {
                         continue;
-                    }
-                    let c = if on_glyph(x, y) { [255.0; 3] } else { colour };
-                    a += 1.0;
+                    };
+                    a += c[3];
                     for i in 0..3 {
-                        rgb[i] += c[i];
+                        rgb[i] += c[i] * c[3];
                     }
                 }
             }
-            let n = (SS * SS) as f32;
-            let alpha = a / n;
+            let n = (ss * ss) as f32;
             for c in rgb {
                 out.push(if a > 0.0 { (c / a).round() as u8 } else { 0 });
             }
-            out.push((alpha * 255.0).round() as u8);
+            out.push((a / n * 255.0).round() as u8);
         }
     }
     out
 }
 
 pub fn state_rgba(state: IconState, size: u32) -> Vec<u8> {
-    render(state.colour(), size)
+    render(size, Some(state.colour()))
 }
 
 pub fn app_rgba(size: u32) -> Vec<u8> {
-    render(APP, size)
+    render(size, None)
 }
 
 pub fn encode_png(rgba: &[u8], size: u32) -> Vec<u8> {
@@ -187,18 +275,37 @@ mod tests {
         assert_eq!(IconState::of(&State::Stopped), IconState::Stopped);
     }
 
+    fn pixel(rgba: &[u8], size: u32, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * size + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    }
+
     #[test]
-    fn the_icon_is_a_transparent_cornered_tile_with_a_glyph() {
+    fn the_app_icon_is_the_robot() {
+        let rgba = app_rgba(256);
+        assert_eq!(pixel(&rgba, 256, 0, 0)[3], 0, "corners are transparent");
+        // The screen face, an eye and the antenna's ball.
+        assert_eq!(pixel(&rgba, 256, 70, 100), [0x1b, 0x1e, 0x38, 255]);
+        assert_eq!(pixel(&rgba, 256, 98, 146), [0x7c, 0xf2, 0xe8, 255]);
+        let ball = pixel(&rgba, 256, 128, 32);
+        assert!(ball[0] == 255 && ball[3] == 255, "{ball:?}");
+        // The head's gradient runs from violet to cyan.
+        assert!(pixel(&rgba, 256, 40, 80)[0] > pixel(&rgba, 256, 215, 215)[0]);
+    }
+
+    #[test]
+    fn the_tray_icon_is_the_robot_with_a_dot_in_the_states_colour() {
         for state in IconState::ALL {
             let rgba = state_rgba(state, 64);
             assert_eq!(rgba.len(), 64 * 64 * 4);
             assert_eq!(rgba[3], 0, "corners are transparent");
-            let centre = (32 * 64 + 20) * 4;
-            assert_eq!(rgba[centre + 3], 255, "the tile is opaque");
-            assert!(
-                rgba.chunks(4)
-                    .any(|p| p[..3] == [255, 255, 255] && p[3] == 255),
-                "the glyph is white"
+            let [r, g, b, a] = pixel(&rgba, 64, 51, 55);
+            assert_eq!(a, 255);
+            assert_eq!([r, g, b].map(f32::from), state.colour(), "{state:?}");
+            assert_eq!(
+                pixel(&rgba, 64, 24, 24),
+                pixel(&app_rgba(64), 64, 24, 24),
+                "the face is the same"
             );
         }
     }

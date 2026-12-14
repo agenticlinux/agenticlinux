@@ -20,7 +20,7 @@ esac
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-app="$work/dmg/AgenticLinux.app"
+app="$work/dmg/AgenticDesktop.app"
 iconset="$work/agenticdesktop.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$iconset"
 install -m 755 "$desktop" "$app/Contents/MacOS/agenticdesktop"
@@ -42,7 +42,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <dict>
 	<key>CFBundleExecutable</key><string>agenticdesktop</string>
 	<key>CFBundleIdentifier</key><string>org.agenticlinux.desktop</string>
-	<key>CFBundleName</key><string>AgenticLinux</string>
+	<key>CFBundleName</key><string>AgenticDesktop</string>
 	<key>CFBundleIconFile</key><string>agenticdesktop</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>$version</string>
@@ -60,7 +60,7 @@ ln -s /Applications "$work/dmg/Applications"
 rm -f "$out"
 # hdiutil is flaky on busy runners.
 for try in 1 2 3; do
-	hdiutil create -volname AgenticLinux -srcfolder "$work/dmg" -ov -format UDZO "$out" >/dev/null && break
+	hdiutil create -volname AgenticDesktop -srcfolder "$work/dmg" -ov -format UDZO "$out" >/dev/null && break
 	[ "$try" -lt 3 ] || die "hdiutil create failed"
 	sleep 5
 done

@@ -2,42 +2,44 @@
 
 use crate::engine::Handle;
 use crate::info;
-use crate::view::{self, MenuId};
+use crate::view::MenuId;
+use std::process::{Command, Stdio};
 
 /// Runs the action for `id` on its own thread, so the tray never blocks.
-pub fn perform(id: MenuId, handle: &Handle) {
-    let handle = handle.clone();
+pub fn perform(id: MenuId, handle: &Handle, url: Option<&str>) {
+    let (handle, url) = (handle.clone(), url.map(String::from));
     let _ = std::thread::Builder::new()
         .name("action".into())
-        .spawn(move || run(id, &handle));
+        .spawn(move || match id {
+            MenuId::Open => match url {
+                Some(url) => match open_in_browser(&url) {
+                    Ok(()) => info!("opened {url}"),
+                    Err(e) => info!("could not open {url}: {e}"),
+                },
+                None => info!("no web UI to open"),
+            },
+            MenuId::Quit => handle.quit(),
+        });
 }
 
-fn run(id: MenuId, handle: &Handle) {
-    let snap = handle.snapshot();
-    match id {
-        MenuId::Status => {}
-        MenuId::Terminal => match crate::terminal::open() {
-            Ok(cmd) => info!("opened a terminal: {cmd}"),
-            Err(e) => info!("could not open a terminal: {e}"),
-        },
-        MenuId::Podman => match view::podman_copy_text(&snap.podman) {
-            Some(text) => copy(&text),
-            None => info!("podman: {}", snap.podman.note),
-        },
-        MenuId::OpenShell => match view::openshell_copy_text(&snap.openshell) {
-            Some(text) => copy(&text),
-            None => info!("openshell: {}", snap.openshell.note),
-        },
-        MenuId::Restart => handle.restart(),
-        MenuId::Quit => handle.quit(),
-    }
-}
-
-/// The text is in the log whether or not a clipboard command took it.
-fn copy(text: &str) {
-    info!("copy: {text}");
-    match crate::clipboard::copy(text) {
-        Ok(cmd) => info!("copied with {cmd}"),
-        Err(e) => info!("not copied: {e}"),
-    }
+/// The platform's own opener, which starts the default browser.
+fn open_in_browser(url: &str) -> std::io::Result<()> {
+    let mut cmd = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(windows) {
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        Command::new("xdg-open")
+    };
+    cmd.arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|mut child| {
+            // Reaped on its own thread: `open` and `xdg-open` return quickly.
+            let _ = std::thread::spawn(move || child.wait());
+        })
 }

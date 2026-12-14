@@ -157,8 +157,6 @@ impl Rig {
             .env("FAKE_DIR", &self.dir)
             .env("AGENTICDESKTOP_VMMBOX", self.dir.join("vmmbox"))
             .env("AGENTICDESKTOP_SSH", "none")
-            .env("AGENTICDESKTOP_PODMAN", "none")
-            .env("AGENTICDESKTOP_OPENSHELL", "none")
             .env("TMPDIR", self.dir.join("tmp"))
             .env("HOME", &self.dir)
             .env(STATE_DIR_ENV, self.state_dir())
@@ -679,33 +677,20 @@ fn ready_waits_for_podman_and_status_says_so() {
     assert!(wait_exit(&mut daemon.child, Duration::from_secs(30)).success());
 }
 
-/// `status` looks for the host's clients itself, so it does not say "no client" while the VM is starting.
+/// `status` works while the VM is starting, and says what a plain `podman` and `openshell` are.
 #[test]
-fn status_finds_the_installed_clients_while_the_vm_is_starting() {
+fn status_works_while_the_vm_is_starting() {
     let rig = Rig::new("clients");
     std::fs::write(rig.dir.join("boot-delay"), "6").unwrap();
     let mut daemon = rig.daemon();
     rig.wait_booting();
-    let with = |podman: &str, openshell: &str| {
-        let out = rig
-            .command(&["status", "--json"])
-            .env("AGENTICDESKTOP_PODMAN", podman)
-            .env("AGENTICDESKTOP_OPENSHELL", openshell)
-            .output()
-            .unwrap();
-        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
-    };
-    let found = with("/bin/sh", "/bin/sh");
-    let state = found["state"].as_str().unwrap_or_default();
-    assert!(NOT_READY.contains(&state), "{found}");
-    assert_eq!(found["podman"]["client"], "/bin/sh", "{found}");
-    assert_eq!(found["openshell"]["client"], "/bin/sh", "{found}");
-    let text = rig
-        .command(&["status"])
-        .env("AGENTICDESKTOP_PODMAN", "/bin/sh")
-        .env("AGENTICDESKTOP_OPENSHELL", "/bin/sh")
-        .output()
-        .unwrap();
+    let out = rig.command(&["status", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let state = v["state"].as_str().unwrap_or_default();
+    assert!(NOT_READY.contains(&state), "{v}");
+    assert!(v["podman"].get("client").is_none(), "{v}");
+    assert_eq!(v["launchers"]["podman"]["installed"], true, "{v}");
+    let text = rig.command(&["status"]).output().unwrap();
     let text = String::from_utf8_lossy(&text.stdout);
     let line = text
         .lines()
@@ -716,11 +701,8 @@ fn status_finds_the_installed_clients_while_the_vm_is_starting() {
         NOT_READY_LABELS.iter().any(|l| line.starts_with(l)),
         "{text}"
     );
-    assert!(!text.contains("no podman client"), "{text}");
-    assert!(!text.contains("no openshell on this host"), "{text}");
-    let none = with("none", "none");
-    assert!(none["podman"]["client"].is_null(), "{none}");
-    assert!(none["openshell"]["client"].is_null(), "{none}");
+    assert!(text.contains("plain podman: launcher"), "{text}");
+    assert!(text.contains("plain openshell: launcher"), "{text}");
     rig.command(&["stop"]).output().unwrap();
     assert!(wait_exit(&mut daemon.child, Duration::from_secs(30)).success());
 }

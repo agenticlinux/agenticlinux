@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub const DEFAULT_IMAGE: &str = "agenticlinux";
-/// The name of the podman connection and of the OpenShell gateway registered on the host.
-pub const CONNECTION: &str = "agenticdesktop";
 /// Where the OpenShell gateway listens in the guest (the packaged default).
 pub const GATEWAY_PORT: u16 = 17670;
+/// The gateway's port on the host: the host may run a gateway of its own on the guest's.
+pub const HOST_GATEWAY_PORT: u16 = 17671;
 
 /// How long the guest's podman gets to answer `_ping` after provisioning.
 pub const PODMAN_WAIT: Duration = Duration::from_secs(90);
@@ -18,6 +18,8 @@ pub const PODMAN_WAIT: Duration = Duration::from_secs(90);
 pub struct Timing {
     /// Between checks of a download the cloud image runs in the background.
     pub stage_poll: Duration,
+    /// Between looks at how far that download is, within a `stage_poll`.
+    pub stage_sample: Duration,
     /// Between checks that the VM is still the one we know.
     pub monitor: Duration,
     /// The first wait after a failure; it doubles up to `retry_max`.
@@ -45,6 +47,7 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             stage_poll: Duration::from_secs(15),
+            stage_sample: Duration::from_secs(2),
             monitor: Duration::from_secs(5),
             retry: Duration::from_secs(30),
             retry_max: Duration::from_secs(300),
@@ -84,7 +87,7 @@ impl Config {
         let openshell_port = std::env::var("AGENTICDESKTOP_OPENSHELL_PORT")
             .ok()
             .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(GATEWAY_PORT);
+            .unwrap_or(HOST_GATEWAY_PORT);
         let mut timing = Timing::default();
         if let Some(budget) = crate::poweroff::test_budget() {
             timing.stop = StopTiming::scaled(budget);
@@ -121,11 +124,12 @@ impl Config {
         let ms = Duration::from_millis;
         Self {
             image: "agenticlinux".into(),
-            openshell_port: GATEWAY_PORT,
+            openshell_port: HOST_GATEWAY_PORT,
             files: StateFiles::new(dir.to_path_buf(), "test"),
             socket: Some(dir.join("podman.sock")),
             timing: Timing {
                 stage_poll: ms(20),
+                stage_sample: ms(5),
                 monitor: ms(20),
                 retry: ms(50),
                 retry_max: ms(100),
@@ -164,6 +168,6 @@ mod tests {
         c.image = "agenticlinux:kde".into();
         assert_eq!(c.vm_name(), "agenticlinux");
         assert_eq!(c.full_image(), "agenticlinux:kde");
-        assert_eq!(c.openshell_endpoint(), "https://127.0.0.1:17670");
+        assert_eq!(c.openshell_endpoint(), "https://127.0.0.1:17671");
     }
 }

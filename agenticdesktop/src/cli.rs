@@ -3,6 +3,7 @@
 use crate::config::Config;
 use crate::control::{self, Request};
 use crate::driver::Driver;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -17,8 +18,8 @@ pub enum Cmd {
     Stop,
     Restart,
     Shell,
-    Podman(Vec<String>),
-    OpenShell(Vec<String>),
+    Podman(Vec<OsString>),
+    OpenShell(Vec<OsString>),
     Launchers {
         action: crate::launchers::Action,
         dir: Option<PathBuf>,
@@ -40,7 +41,8 @@ pub const USAGE: &str = "usage: agenticdesktop [command]
   podman <args>      run the VM's podman
   openshell <args>   run the VM's openshell
   launchers install|remove|status [DIR]
-                     podman and openshell launchers (default DIR: ~/.local/bin; on
+                     podman and openshell launchers (default DIR: ~/.local/share/agenticdesktop/bin,
+                     first on PATH in new shells; on
                      Windows the directory of this program): plain podman and
                      openshell then use the VM while the app is running
   --version          print the version
@@ -74,8 +76,8 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
             [f] if f == "--json" => Ok(Cmd::Status { json: true }),
             _ => Err("usage: agenticdesktop status [--json]".into()),
         },
-        "podman" => Ok(Cmd::Podman(rest.to_vec())),
-        "openshell" => Ok(Cmd::OpenShell(rest.to_vec())),
+        "podman" => Ok(Cmd::Podman(rest.iter().map(OsString::from).collect())),
+        "openshell" => Ok(Cmd::OpenShell(rest.iter().map(OsString::from).collect())),
         "launchers" => {
             use crate::launchers::Action;
             let usage =
@@ -155,7 +157,7 @@ fn status(cfg: &Config, json: bool) -> i32 {
 }
 
 /// `vmmbox run <image> <argv...>` in this terminal and directory, starting the VM first if needed.
-fn passthrough(cfg: &Config, argv: Vec<String>) -> i32 {
+fn passthrough(cfg: &Config, argv: Vec<OsString>) -> i32 {
     let exe = match crate::app::vmmbox_path() {
         Ok(p) => p,
         Err(e) => return fail(&e),

@@ -5,7 +5,7 @@ cask "agenticdesktop" do
   sha256 "@SHA_DESKTOP_DMG@"
 
   url "@BASE_URL@/agenticdesktop-@VERSION@-aarch64-apple-darwin.dmg"
-  name "AgenticLinux"
+  name "AgenticDesktop"
   desc "@DESCRIPTION@"
   homepage "https://github.com/@REPO@"
 
@@ -16,11 +16,11 @@ cask "agenticdesktop" do
   # Matches LSMinimumSystemVersion in desktop-dmg.sh.
   depends_on macos: ">= :ventura"
 
-  app "AgenticLinux.app"
-  binary "#{appdir}/AgenticLinux.app/Contents/MacOS/agenticdesktop"
+  app "AgenticDesktop.app"
+  binary "#{appdir}/AgenticDesktop.app/Contents/MacOS/agenticdesktop"
 
   # Not notarized: Gatekeeper would block a Launchpad launch.
   postflight do
-    system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{appdir}/AgenticLinux.app"]
+    system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{appdir}/AgenticDesktop.app"]
   end
 end

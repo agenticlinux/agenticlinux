@@ -181,7 +181,7 @@ jobs:
           PREFIX="$tmp/off" INSTALL_LAUNCHERS=0 "$tmp/$name/install.sh"
           [ ! -e "$tmp/off/bin/podman" ] && [ ! -e "$tmp/off/bin/openshell" ]
           status=0
-          XDG_RUNTIME_DIR="$tmp" AGENTICDESKTOP_PODMAN=none "$tmp/on/bin/podman" ps 2>"$tmp/err" || status=$?
+          XDG_RUNTIME_DIR="$tmp" "$tmp/on/bin/podman" ps 2>"$tmp/err" || status=$?
           [ "$status" -eq 1 ] || { echo "::error::the launcher exited $status, not 1"; exit 1; }
           grep -q 'agenticdesktop is not running' "$tmp/err"
           PREFIX="$tmp/on" "$tmp/$name/install.sh" --uninstall
@@ -210,7 +210,7 @@ jobs:
           path: agenticdesktop/dist/*.tar.gz
           retention-days: "3"
 
-  # AgenticLinux.app in an ad hoc signed .dmg.
+  # AgenticDesktop.app in an ad hoc signed .dmg.
   dmg:
     name: Package (macOS .dmg)
     needs: build
@@ -245,7 +245,7 @@ jobs:
           mkdir -p "$mnt"
           hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
           trap 'hdiutil detach -force "$mnt" || true' EXIT
-          app="$mnt/AgenticLinux.app"
+          app="$mnt/AgenticDesktop.app"
           [ -L "$mnt/Applications" ] || { echo "::error::no /Applications symlink"; exit 1; }
           [ "$(plutil -extract LSUIElement raw "$app/Contents/Info.plist")" = true ] || { echo "::error::LSUIElement is not true"; exit 1; }
           [ -s "$app/Contents/Resources/agenticdesktop.icns" ] || { echo "::error::no icon"; exit 1; }

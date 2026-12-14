@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=AgenticLinux
+Name=AgenticDesktop
 GenericName=AgenticLinux VM
 Comment=Run an AgenticLinux VM with vmmbox, with podman and OpenShell connected
 Exec=@BINDIR@/agenticdesktop

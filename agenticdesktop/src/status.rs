@@ -7,7 +7,6 @@ use crate::driver::{Cancel, CliDriver, Driver, Error};
 use crate::files::StateFiles;
 use crate::launcher::Launchers;
 use crate::model::{LastStop, OpenShellStatus, PodmanStatus, StatusFile, VmInfo};
-use crate::tools::{OPENSHELL_INSTALL_HINT, PODMAN_INSTALL_HINT};
 use crate::view;
 use serde_json::{Value, json};
 
@@ -64,19 +63,14 @@ pub fn collect(cfg: &Config) -> Report {
         r.openshell = l.openshell.clone();
     }
     r.last_stop = crate::poweroff::load(&cfg.files).or_else(|| live.as_ref()?.last_stop.clone());
-    // Looked up fresh whatever the app is doing; the app's own record is only a fallback.
-    let tools = crate::engine::Tools::discover();
-    apply_probe(&mut r, &tools, &cfg.openshell_endpoint());
+    apply_probe(&mut r, &cfg.openshell_endpoint());
     r.launchers = Some(crate::launcher::collect_launchers());
     r.live = live;
     r
 }
 
-/// Fills in the host clients and the gateway endpoint from a fresh look.
-fn apply_probe(r: &mut Report, tools: &crate::engine::Tools, endpoint: &str) {
-    let found = |p: &Option<std::path::PathBuf>| p.as_ref().map(|p| p.display().to_string());
-    r.podman.client = found(&tools.podman).or(r.podman.client.take());
-    r.openshell.client = found(&tools.openshell).or(r.openshell.client.take());
+/// Fills in the gateway endpoint when the app's own record has none.
+fn apply_probe(r: &mut Report, endpoint: &str) {
     r.openshell
         .endpoint
         .get_or_insert_with(|| endpoint.to_string());
@@ -117,10 +111,6 @@ fn state_line(r: &Report) -> String {
         (None, true) => "Starting".into(),
         (None, false) => "not running".into(),
     }
-}
-
-fn ready(r: &Report) -> bool {
-    r.live.as_ref().is_some_and(|l| l.state == "ready")
 }
 
 fn vm_line(r: &Report) -> String {
@@ -185,22 +175,6 @@ pub fn render_text(r: &Report) -> String {
 
     let p = &r.podman;
     let mut podman = Vec::new();
-    match (&p.client, &p.connection) {
-        (None, _) => podman.push(format!(
-            "no podman client on this host: {PODMAN_INSTALL_HINT}"
-        )),
-        (Some(_), Some(c)) => {
-            podman.push(format!(
-                "connection {c} (default) -> {}",
-                p.uri.clone().unwrap_or_default()
-            ));
-        }
-        (Some(_), None) => podman.push(if ready(r) {
-            "no connection registered".into()
-        } else {
-            "client found; the connection is made once the VM is Ready".into()
-        }),
-    }
     if let Some(line) = podman_health_line(p, r.app_running) {
         podman.push(line);
     }
@@ -213,38 +187,28 @@ pub fn render_text(r: &Report) -> String {
     if let Some(text) = view::podman_copy_text(p).filter(|_| p.socket.is_some()) {
         podman.push(text);
     }
-    if !p.note.is_empty() && p.client.is_some() {
+    if !p.note.is_empty() {
         podman.push(format!("note: {}", p.note));
     }
     if let Some(l) = &r.launchers {
         podman.push(format!("plain podman: {}", l.podman.plain));
     }
-    if p.client.is_some() {
-        podman.push("the VM's own podman: agenticdesktop podman <args>".into());
-    }
     put("Podman", podman.join("\n"));
 
     let o = &r.openshell;
     let mut shell = Vec::new();
-    let endpoint = o.endpoint.clone().unwrap_or_default();
-    shell.push(match (o.client.is_some(), o.registered) {
-        (true, true) => format!(
-            "gateway {endpoint} (forward {}, registered for the host's openshell)",
+    if let Some(endpoint) = &o.endpoint {
+        shell.push(format!(
+            "gateway {endpoint} (forward {})",
             if o.forward_up { "up" } else { "down" }
-        ),
-        (true, false) if !ready(r) => {
-            format!("client found; gateway {endpoint} is registered once the VM is Ready")
-        }
-        (true, false) => format!("gateway {endpoint} not registered for the host's openshell"),
-        (false, _) => format!("no openshell on this host: {OPENSHELL_INSTALL_HINT}"),
-    });
+        ));
+    }
     if !o.note.is_empty() {
         shell.push(format!("note: {}", o.note));
     }
     if let Some(l) = &r.launchers {
         shell.push(format!("plain openshell: {}", l.openshell.plain));
     }
-    shell.push("the VM's own openshell: agenticdesktop openshell <args>".into());
     put("OpenShell", shell.join("\n"));
     put("Log", r.log.clone());
     out
@@ -297,18 +261,13 @@ mod tests {
         let mut file = StatusFile::from_snapshot(&s, 1);
         file.pid = 77;
         file.podman = PodmanStatus {
-            client: Some("/usr/bin/podman".into()),
-            connection: Some("agenticdesktop".into()),
-            uri: Some("ssh://eric@127.0.0.1:40022/run/user/1000/podman/podman.sock".into()),
             socket: Some("/run/user/1000/agenticdesktop/podman.sock".into()),
             socket_up: true,
             ..Default::default()
         };
         file.openshell = OpenShellStatus {
-            client: Some("/usr/bin/openshell".into()),
-            endpoint: Some("https://127.0.0.1:17670".into()),
+            endpoint: Some("https://127.0.0.1:17671".into()),
             forward_up: true,
-            registered: true,
             gateway: true,
             ..Default::default()
         };
@@ -326,16 +285,17 @@ mod tests {
     }
 
     #[test]
-    fn a_ready_app_prints_the_docker_host_and_the_connection() {
+    fn a_ready_app_prints_the_docker_host_and_the_gateway() {
         let text = render_text(&live());
         assert!(text.contains("Version:"), "{text}");
         assert!(text.contains("agenticdesktop 1.2.3"));
         assert!(text.contains("running (pid 77)"));
         assert!(text.contains("State:     Ready"));
         assert!(text.contains("DOCKER_HOST=unix:///run/user/1000/agenticdesktop/podman.sock"));
-        assert!(text.contains("connection agenticdesktop (default) -> ssh://eric@127.0.0.1:40022"));
-        assert!(text.contains("gateway https://127.0.0.1:17670 (forward up, registered"));
-        assert!(text.contains("agenticdesktop podman <args>"));
+        assert!(
+            text.contains("gateway https://127.0.0.1:17671 (forward up)"),
+            "{text}"
+        );
         assert!(!text.contains('\u{2014}'));
     }
 
@@ -400,85 +360,6 @@ mod tests {
     }
 
     #[test]
-    fn without_clients_status_says_what_to_install() {
-        let mut r = Report {
-            version: "1".into(),
-            image: "agenticlinux".into(),
-            ..Default::default()
-        };
-        r.vmmbox_problem = Some(format!(
-            "vmmbox not found: {}",
-            crate::tools::VMMBOX_INSTALL_HINT
-        ));
-        let text = render_text(&r);
-        assert!(text.contains("not running"));
-        assert!(text.contains("brew install ericcurtin/tap/vmmbox"));
-        assert!(text.contains("no podman client on this host"));
-        assert!(text.contains("podman.io/docs/installation"));
-        assert!(text.contains("no openshell on this host"));
-    }
-
-    fn starting_app() -> Report {
-        // The app runs but has not got far: its status file knows no clients.
-        let mut s = Snapshot::new();
-        s.state = State::Starting;
-        let mut file = StatusFile::from_snapshot(&s, 1);
-        file.pid = 77;
-        Report {
-            version: "1".into(),
-            image: "agenticlinux".into(),
-            app_running: true,
-            live: Some(file),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn installed_clients_are_found_while_the_vm_is_starting() {
-        let mut r = starting_app();
-        let tools = crate::engine::Tools {
-            podman: Some("/opt/homebrew/bin/podman".into()),
-            openshell: Some("/opt/homebrew/bin/openshell".into()),
-            ..Default::default()
-        };
-        apply_probe(&mut r, &tools, "https://127.0.0.1:17670");
-        let text = render_text(&r);
-        assert!(!text.contains("no podman client"), "{text}");
-        assert!(!text.contains("no openshell on this host"), "{text}");
-        assert!(text.contains("client found"), "{text}");
-        assert!(text.contains("State:     Starting"), "{text}");
-        let v = to_json(&r);
-        assert_eq!(v["podman"]["client"], "/opt/homebrew/bin/podman");
-        assert_eq!(v["openshell"]["client"], "/opt/homebrew/bin/openshell");
-        assert_eq!(v["openshell"]["endpoint"], "https://127.0.0.1:17670");
-    }
-
-    #[test]
-    fn a_host_with_no_client_still_says_so() {
-        let mut r = starting_app();
-        apply_probe(
-            &mut r,
-            &crate::engine::Tools::default(),
-            "https://127.0.0.1:17670",
-        );
-        let text = render_text(&r);
-        assert!(text.contains("no podman client on this host"), "{text}");
-        assert!(text.contains("no openshell on this host"), "{text}");
-        assert!(to_json(&r)["podman"]["client"].is_null());
-    }
-
-    #[test]
-    fn what_the_app_saw_is_the_fallback_when_this_environment_finds_none() {
-        let mut r = live();
-        apply_probe(
-            &mut r,
-            &crate::engine::Tools::default(),
-            "https://127.0.0.1:17670",
-        );
-        assert_eq!(r.podman.client.as_deref(), Some("/usr/bin/podman"));
-    }
-
-    #[test]
     fn the_guest_data_line_says_what_is_outside_the_shared_home() {
         let mut r = live();
         r.vm = Some(VmInfo {
@@ -502,7 +383,7 @@ mod tests {
             v["podman"]["socket"],
             "/run/user/1000/agenticdesktop/podman.sock"
         );
-        assert_eq!(v["openshell"]["registered"], true);
+        assert_eq!(v["openshell"]["gateway"], true);
         let idle = to_json(&Report::default());
         assert_eq!(idle["state"], "not_running");
     }

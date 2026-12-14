@@ -1,17 +1,15 @@
 //! Lifecycle engine: boot or adopt the VM, provision the guest, forward podman and OpenShell, watch, power off on Quit.
 //! Runs on one thread and sees the world only through `Driver` and `Tools`, so tests use a fake vmmbox.
 
-use crate::config::{CONNECTION, Config};
+use crate::config::Config;
 use crate::driver::{self, Cancel, Driver, Output};
 use crate::forward::{Forwarder, LinkState, Timing as FwdTiming};
 use crate::guest::{self, Stage};
-use crate::host;
 use crate::info;
-use crate::model::{OpenShellStatus, PodmanStatus, Snapshot, State, VmInfo};
+use crate::model::{OpenShellStatus, PodmanStatus, Progress, Snapshot, State, VmInfo};
 use crate::ping;
 use crate::poweroff;
 use crate::ssh::{Endpoint, Forward};
-use crate::tools::{OPENSHELL_INSTALL_HINT, PODMAN_INSTALL_HINT};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,34 +30,18 @@ pub trait Observer: Send + Sync {
 #[derive(Clone, Debug, Default)]
 pub struct Tools {
     pub ssh: Option<PathBuf>,
-    pub podman: Option<PathBuf>,
-    pub openshell: Option<PathBuf>,
 }
 
 impl Tools {
-    /// The host's programs; `AGENTICDESKTOP_{SSH,PODMAN,OPENSHELL}` override the search, or `none` for no program.
+    /// The host's ssh; `AGENTICDESKTOP_SSH` overrides the search, or `none` for no program.
     pub fn discover() -> Self {
-        let pick =
-            |var: &str, find: fn() -> Option<PathBuf>| crate::tools::client_from_env_or(var, find);
         Self {
-            ssh: pick("AGENTICDESKTOP_SSH", crate::ssh::find_ssh),
-            podman: pick("AGENTICDESKTOP_PODMAN", crate::tools::find_podman),
-            openshell: pick("AGENTICDESKTOP_OPENSHELL", crate::tools::find_openshell),
+            ssh: crate::tools::client_from_env_or("AGENTICDESKTOP_SSH", crate::ssh::find_ssh),
         }
     }
 }
 
 pub type Discover = Box<dyn Fn() -> Tools + Send + Sync>;
-
-/// Puts what the host has into a snapshot, so `status` says "no client" only for a host that has none.
-fn probe_clients(tools: &Tools, cfg: &Config, s: &mut Snapshot) {
-    let name = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
-    s.podman.client = name(&tools.podman);
-    s.openshell.client = name(&tools.openshell);
-    s.openshell
-        .endpoint
-        .get_or_insert_with(|| cfg.openshell_endpoint());
-}
 
 /// What was learned about the guest's podman is about one boot.
 fn forget_podman_health(s: &mut Snapshot) {
@@ -111,8 +93,6 @@ struct Inner {
     stopped: AtomicBool,
     done: AtomicBool,
     forwarders: Mutex<Option<Forwarders>>,
-    podman_registered: Mutex<Option<PathBuf>>,
-    openshell_registered: Mutex<Option<PathBuf>>,
 }
 
 impl Inner {
@@ -139,9 +119,16 @@ impl Inner {
             crate::model::with_detail(&state.label(), detail)
         );
         self.update(|s| {
+            if s.state != state {
+                s.progress = None;
+            }
             s.state = state;
             s.detail = detail.to_string();
         });
+    }
+
+    fn set_progress(&self, progress: Option<Progress>) {
+        self.update(|s| s.progress = progress);
     }
 }
 
@@ -200,7 +187,6 @@ impl Engine {
     ) -> (Engine, Handle) {
         let (tx, rx) = channel();
         let mut first = Snapshot::new();
-        probe_clients(&discover(), &cfg, &mut first);
         first.last_stop = poweroff::load(&cfg.files);
         let inner = Arc::new(Inner {
             cfg,
@@ -214,8 +200,6 @@ impl Engine {
             stopped: AtomicBool::new(false),
             done: AtomicBool::new(false),
             forwarders: Mutex::new(None),
-            podman_registered: Mutex::new(None),
-            openshell_registered: Mutex::new(None),
         });
         (
             Engine {
@@ -358,6 +342,16 @@ impl Engine {
             },
             "",
         );
+        let _download = (!existed).then(|| {
+            let inner = inner.clone();
+            crate::pull::watch(&inner.cfg.full_image(), move |p| {
+                inner.update(|s| {
+                    if s.state == State::Pulling {
+                        s.progress = Some(p);
+                    }
+                })
+            })
+        });
         let mut progress = |line: &str| {
             info!("vmmbox: {line}");
             let starting = line.starts_with("Starting")
@@ -399,10 +393,40 @@ impl Engine {
         }
     }
 
+    /// Waits out a `stage_poll`, sampling every `stage_sample` how much of the image's layers the guest
+    /// holds: that share is the progress. `layers` is asked for until the registry answers.
+    fn watch_stage(&self, layers: &mut Option<guest::Layers>) -> Step<()> {
+        let timing = &self.inner.cfg.timing;
+        let until = Instant::now() + timing.stage_poll;
+        let mut asked = false;
+        loop {
+            let out = self.guest(&guest::sample_script())?;
+            let sample = guest::parse_sample(&out.stdout);
+            if out.ok() {
+                if layers.is_none() && !asked && !sample.image.is_empty() {
+                    asked = true;
+                    let out = self.guest(&guest::layers_script(&sample.image))?;
+                    *layers = guest::Layers::parse(&out.stdout);
+                }
+                if let Some(layers) = layers {
+                    self.inner.set_progress(Some(layers.progress(&sample.have)));
+                }
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            if let Some(c) = self.sleep(left.min(timing.stage_sample)) {
+                return Err(c.into());
+            }
+        }
+    }
+
     /// Waits until the guest runs the full OS, or has it staged.
     fn await_os(&self, vm: &VmInfo) -> Step<Stage> {
         let mut idle_polls = 0;
         let mut kicked = false;
+        let mut layers = None;
         loop {
             let out = self.guest(&guest::probe_script())?;
             if !out.ok() {
@@ -431,9 +455,7 @@ impl Engine {
                         }
                         kicked = true;
                     }
-                    if let Some(c) = self.sleep(self.inner.cfg.timing.stage_poll) {
-                        return Err(c.into());
-                    }
+                    self.watch_stage(&mut layers)?;
                     match self.find_vm()? {
                         Some(now) if now.is_running() && now.boot_id() == vm.boot_id() => {}
                         _ => return Err(Interrupt::Gone),
@@ -453,13 +475,8 @@ impl Engine {
     /// One pass from vmmbox's state to Ready, then watching. Only returns an interruption.
     fn cycle(&self) -> Step<()> {
         let inner = &self.inner;
-        // The host's tools can change while the VM starts (client installed meanwhile).
-        let tools = (self.discover)();
         self.known_off.set(false);
-        inner.update(|s| {
-            probe_clients(&tools, &inner.cfg, s);
-            forget_podman_health(s);
-        });
+        inner.update(forget_podman_health);
         inner.set_state(State::Checking, "");
         let mut vm = match self.find_vm()? {
             Some(vm) if vm.is_running() => {
@@ -651,23 +668,19 @@ impl Engine {
         self.poll()?;
         let inner = &self.inner;
         let cfg = &inner.cfg;
-        let Some(target) = vm.target() else {
+        if vm.target().is_none() {
             return Err(Interrupt::Failed(
                 "the VM has no ssh port to forward to".into(),
             ));
-        };
+        }
         let tools = (self.discover)();
 
-        let mut podman = PodmanStatus {
-            client: tools.podman.as_ref().map(|p| p.display().to_string()),
-            ..Default::default()
-        };
+        let mut podman = PodmanStatus::default();
         let (gateway, note) = {
             let s = inner.snap.lock().unwrap();
             (s.openshell.gateway, s.openshell.note.clone())
         };
         let mut openshell = OpenShellStatus {
-            client: tools.openshell.as_ref().map(|p| p.display().to_string()),
             endpoint: Some(cfg.openshell_endpoint()),
             gateway,
             note,
@@ -696,36 +709,6 @@ impl Engine {
             }
         }
         self.set_targets(Some(vm));
-
-        if tools.ssh.is_some() {
-            match &tools.podman {
-                Some(exe) => match host::register_podman(exe, &target) {
-                    Ok(()) => {
-                        info!("podman connection {CONNECTION} -> {}", target.podman_uri());
-                        podman.connection = Some(CONNECTION.into());
-                        podman.uri = Some(target.podman_uri());
-                        *inner.podman_registered.lock().unwrap() = Some(exe.clone());
-                    }
-                    Err(e) => {
-                        info!("podman: {e}");
-                        podman.note = e;
-                    }
-                },
-                None => {
-                    podman.note = format!("no podman client on this host: {PODMAN_INSTALL_HINT}");
-                }
-            }
-            if openshell.gateway {
-                match &tools.openshell {
-                    Some(exe) => self.register_openshell(exe, &mut openshell)?,
-                    None => {
-                        openshell.note = format!(
-                            "no openshell on this host: {OPENSHELL_INSTALL_HINT}; `agenticdesktop openshell` runs the VM's"
-                        );
-                    }
-                }
-            }
-        }
         inner.update(|s| {
             s.podman = PodmanStatus {
                 socket_up: s.podman.socket_up,
@@ -736,42 +719,6 @@ impl Engine {
                 ..openshell
             };
         });
-        Ok(())
-    }
-
-    fn register_openshell(&self, exe: &std::path::Path, status: &mut OpenShellStatus) -> Step<()> {
-        let cfg = &self.inner.cfg;
-        let Some(config) = host::openshell_config_dir() else {
-            status.note = "cannot tell where OpenShell keeps its gateways (HOME is not set)".into();
-            return Ok(());
-        };
-        let out = self.guest(&guest::certs_script())?;
-        if !out.ok() {
-            status.note = format!(
-                "could not read the gateway's certificates in the VM: {}",
-                out.reason()
-            );
-            return Ok(());
-        }
-        match host::register_openshell(
-            exe,
-            &config,
-            &cfg.openshell_endpoint(),
-            &guest::parse_certs(&out.stdout),
-        ) {
-            Ok(()) => {
-                status.registered = true;
-                *self.inner.openshell_registered.lock().unwrap() = Some(exe.to_path_buf());
-                info!(
-                    "openshell gateway {CONNECTION} registered at {}",
-                    cfg.openshell_endpoint()
-                );
-            }
-            Err(e) => {
-                info!("openshell: {e}");
-                status.note = e;
-            }
-        }
         Ok(())
     }
 
@@ -1041,12 +988,6 @@ impl Engine {
                 p.stop();
             }
             f.openshell.stop();
-        }
-        if let Some(exe) = inner.podman_registered.lock().unwrap().take() {
-            host::unregister_podman(&exe);
-        }
-        if let Some(exe) = inner.openshell_registered.lock().unwrap().take() {
-            host::unregister_openshell(&exe, host::openshell_config_dir().as_deref());
         }
         let mut off = true;
         let mut why = String::new();
@@ -1360,6 +1301,49 @@ mod tests {
     }
 
     #[test]
+    fn the_staging_progress_is_the_share_of_the_layers_the_guest_holds() {
+        let fake = Fake::running_cloud();
+        {
+            let mut s = fake.0.lock().unwrap();
+            s.staging_polls = 100_000;
+            s.layers = [("sha256:aa", 100), ("sha256:bb", 300), ("sha256:cc", 600)]
+                .map(|(d, n)| (d.to_string(), n))
+                .to_vec();
+            s.layers_held = 2;
+        }
+        let mut r = rig(fake.clone(), Tools::default());
+        r.wait_state("staging");
+        let end = Instant::now() + Duration::from_secs(10);
+        while r.handle.snapshot().progress.is_none() {
+            assert!(Instant::now() < end, "no progress");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            r.handle.snapshot().progress,
+            Some(Progress {
+                done: 400,
+                total: Some(1000)
+            })
+        );
+        fake.0.lock().unwrap().layers_held = 3;
+        while r.handle.snapshot().progress.map(|p| p.done) != Some(1000) {
+            assert!(Instant::now() < end, "no update");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        r.quit();
+    }
+
+    #[test]
+    fn staging_without_the_registry_has_no_progress_and_goes_on() {
+        let fake = Fake::running_cloud();
+        fake.0.lock().unwrap().staging_polls = 3;
+        let mut r = rig(fake.clone(), Tools::default());
+        r.wait_state("ready");
+        assert!(r.handle.snapshot().progress.is_none());
+        r.quit();
+    }
+
+    #[test]
     fn an_interrupted_stage_service_is_started_again() {
         let fake = Fake::running_cloud();
         fake.0.lock().unwrap().needs_kick = true;
@@ -1404,34 +1388,20 @@ mod tests {
     }
 
     #[test]
-    fn missing_host_clients_are_said_so_in_the_status() {
+    fn a_host_without_ssh_says_so_in_the_status() {
         let fake = Fake::running_cloud();
-        {
-            let mut s = fake.0.lock().unwrap();
-            s.full_os = true;
-        }
-        let tools = Tools {
-            ssh: Some(PathBuf::from("/nonexistent/ssh")),
-            ..Default::default()
-        };
-        let mut r = rig(fake, tools);
+        fake.0.lock().unwrap().full_os = true;
+        let mut r = rig(fake, Tools::default());
         r.wait_state("ready");
         let snap = r.handle.snapshot();
-        assert!(snap.podman.client.is_none());
         assert!(
-            snap.podman.note.contains("no podman client"),
+            snap.podman.note.contains("no OpenSSH client"),
             "{}",
             snap.podman.note
         );
-        assert!(snap.podman.note.contains("podman.io"));
-        assert!(
-            snap.openshell.note.contains("no openshell on this host"),
-            "{}",
-            snap.openshell.note
-        );
         assert_eq!(
             snap.openshell.endpoint.as_deref(),
-            Some("https://127.0.0.1:17670")
+            Some("https://127.0.0.1:17671")
         );
         r.quit();
     }
@@ -1511,48 +1481,6 @@ mod tests {
                 "{mark} ran without the isolation"
             );
         }
-        r.quit();
-    }
-
-    #[test]
-    fn the_host_clients_are_known_before_the_vm_is_ready() {
-        let fake = Fake::new();
-        fake.0.lock().unwrap().block_boot = true;
-        let tools = Tools {
-            podman: Some(PathBuf::from("/opt/homebrew/bin/podman")),
-            openshell: Some(PathBuf::from("/opt/homebrew/bin/openshell")),
-            ..Default::default()
-        };
-        let mut r = rig(fake, tools);
-        let snap = r.handle.snapshot();
-        assert_eq!(
-            snap.podman.client.as_deref(),
-            Some("/opt/homebrew/bin/podman")
-        );
-        r.wait_state("starting");
-        let snap = r.handle.snapshot();
-        assert_eq!(
-            snap.podman.client.as_deref(),
-            Some("/opt/homebrew/bin/podman")
-        );
-        assert_eq!(
-            snap.openshell.client.as_deref(),
-            Some("/opt/homebrew/bin/openshell")
-        );
-        let menu = crate::view::menu(&snap);
-        assert!(!menu[2].label.contains("no client"), "{}", menu[2].label);
-        assert!(!menu[3].label.contains("no client"), "{}", menu[3].label);
-        r.quit();
-    }
-
-    #[test]
-    fn a_host_without_clients_is_told_so_while_starting() {
-        let fake = Fake::new();
-        fake.0.lock().unwrap().block_boot = true;
-        let mut r = rig(fake, Tools::default());
-        r.wait_state("starting");
-        let menu = crate::view::menu(&r.handle.snapshot());
-        assert!(menu[2].label.contains("no client on this host"));
         r.quit();
     }
 
