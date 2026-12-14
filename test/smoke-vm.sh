@@ -206,36 +206,67 @@ if [ "$inference" != 0 ]; then
   # That has answered 403 to every try, and a daemon whose fetch failed
   # repeats it on every load, so fetch it once here, before the daemon starts.
   # Waiting out the limit does not help (centos-kde: 403 again after 882 s,
-  # and again after 114 s more). Only the lookup is limited; the release's
-  # files are plain github.com downloads. So when llmman fails, unpack the
-  # release it asked for into its cache and run it again.
+  # and again after 114 s more). The release's files are plain github.com
+  # downloads, and llmman sends its token to the API only, never to those: with
+  # GH_TOKEN the lookup now passes, and then the download of the pointer
+  # release's nightly-tag.txt has answered 403 three tries in a row, 30 s apart
+  # (xfce44, "download nightly-tag.txt from pointer release v1.1.1: ... returned
+  # 403 Forbidden"). So when llmman fails, unpack the release it asked for into
+  # its cache and run it again, fetching the files through the API with the
+  # token when there is one.
   if systemd-detect-virt -cq; then
     # The cache is <build>/<backend>, complete once the sentinel exists. A pin
     # may be a semver tag (v1.1.1) whose nightly-tag.txt names the build; llmman
     # finds that build again through the .pointer-<pin> file beside the builds.
     seed_llama_cpp() {
-      local pin=$1 tag=$1 arch tgz ok=0
+      local pin=$1 tag=$1 arch dl ok=0
       local root=$llmman_data/llama.cpp dest
-      local url=https://github.com/ggml-org/llama.cpp/releases/download
+      local repo=ggml-org/llama.cpp
+      local url=https://github.com/$repo/releases/download
+      local api=https://api.github.com/repos/$repo
       get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "$@"; }
+      # get with the token, which set -x would print: tracing is off for it
+      gh_get() {
+        local rc=0
+        { set +x; } 2>/dev/null
+        get -H "Authorization: Bearer $GH_TOKEN" -H "X-GitHub-Api-Version: 2022-11-28" "$@" || rc=$?
+        set -x
+        return "$rc"
+      }
+      # asset <release> <name> <file>: through the API when there is a token (it
+      # answers with a redirect to the file), else, or if that fails, from the
+      # download URL
+      asset() {
+        local id=
+        # -v, not -n "$GH_TOKEN": set -x would print the token
+        if [[ -v GH_TOKEN ]]; then
+          id=$(gh_get "$api/releases/tags/$1" | jq -r --arg name "$2" '.assets[] | select(.name == $name) | .id') || id=
+          if [ -n "$id" ] && gh_get -H "Accept: application/octet-stream" -o "$3" "$api/releases/assets/$id"; then
+            return 0
+          fi
+        fi
+        get -o "$3" "$url/$1/$2"
+      }
       case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) return 1 ;; esac
+      dl=$(mktemp)
       if [[ $pin != b[0-9]* ]]; then
-        tag=$(get "$url/$pin/nightly-tag.txt" | tr -d '[:space:]')
-        [[ $tag =~ ^b[0-9]+$ ]] || return 1
+        asset "$pin" nightly-tag.txt "$dl" || { rm -f "$dl"; return 1; }
+        tag=$(tr -d '[:space:]' <"$dl")
+        [[ $tag =~ ^b[0-9]+$ ]] || { rm -f "$dl"; return 1; }
       fi
       dest=$root/$tag/cpu
       # seeded already: not the API
       if [ -e "$dest/.llmman-complete" ] &&
         [ "$(cat "$root/.pointer-$pin" 2>/dev/null || echo "$pin")" = "$tag" ]; then
+        rm -f "$dl"
         return 1
       fi
-      tgz=$(mktemp)
-      get -o "$tgz" "$url/$tag/llama-$tag-bin-ubuntu-$arch.tar.gz" &&
+      asset "$tag" "llama-$tag-bin-ubuntu-$arch.tar.gz" "$dl" &&
         runuser -l test -c "rm -rf '$dest' && mkdir -p '$dest' && tar -xzf - -C '$dest' &&
           touch '$dest/.llmman-complete' &&
           { [ '$pin' = '$tag' ] || { printf %s '$tag' >'$root/.pointer-$pin.tmp' &&
-            mv '$root/.pointer-$pin.tmp' '$root/.pointer-$pin'; }; }" <"$tgz" || ok=1
-      rm -f "$tgz"
+            mv '$root/.pointer-$pin.tmp' '$root/.pointer-$pin'; }; }" <"$dl" || ok=1
+      rm -f "$dl"
       return "$ok"
     }
     pull_log=$(mktemp)
@@ -245,11 +276,12 @@ if [ "$inference" != 0 ]; then
       cat "$pull_log"
       [ "$status" -ne 0 ] || break
       [ "$i" -lt 3 ] || exit 1
-      # "... rate limited (HTTP 403) for .../releases/tags/v1.1.1; it resets in 43 minutes"
-      # or "... releases/tags/b11429 returned 403": a pin is a build or a semver tag
+      # "... rate limited (HTTP 403) for .../releases/tags/v1.1.1; it resets in 43 minutes",
+      # "... releases/tags/b11429 returned 403" or "download .../releases/download/v1.1.1/nightly-tag.txt
+      # returned 403 Forbidden": a pin is a build or a semver tag
       tag=
-      [[ $(<"$pull_log") =~ releases/tags/([A-Za-z0-9._-]+) ]] && tag=${BASH_REMATCH[1]}
-      if [ -z "$tag" ] || ! seed_llama_cpp "$tag"; then sleep 30; fi
+      [[ $(<"$pull_log") =~ releases/(tags|download)/([A-Za-z0-9._-]+) ]] && tag=${BASH_REMATCH[2]}
+      if [ -z "$tag" ] || ! seed_llama_cpp "$tag"; then sleep $((i * 60)); fi
     done
   fi
   # The pull is a chain of registry requests; one has timed out, and Docker Hub

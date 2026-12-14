@@ -12,7 +12,7 @@ inputs:
   github-token:
     description: >-
       Passed to the smoke container as GH_TOKEN, for llmman's GitHub API lookup
-      of the llama.cpp release
+      of the llama.cpp release and the smoke test's fetch of its files
     default: ${{ github.token }}
 runs:
   using: composite

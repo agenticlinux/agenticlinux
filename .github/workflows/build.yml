@@ -130,12 +130,14 @@ jobs:
         # fetched: qemu, its tools and the OVMF firmware smoke.sh boots with.
         # Azure's resolver has timed out on *.ubuntu.com for hours; fall back
         # to a public one then, or apt spends 47 minutes in timeouts.
+        # Only Ubuntu's own sources are used: the runner image also lists
+        # packages.microsoft.com, which answered 403 three times in a row and
+        # failed apt-get update, though nothing here comes from it.
         run: |
           for i in 1 2 3; do
             timeout 30 getent hosts archive.ubuntu.com >/dev/null ||
               sudo resolvectl dns eth0 1.1.1.1 8.8.8.8
-            sudo apt-get update &&
-              sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf && break
+            .github/apt-install.sh qemu-system-x86 qemu-utils ovmf && break
             [ "$i" -lt 3 ] || exit 1
             sleep 30
           done
@@ -206,21 +208,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VARIANT: ${{ matrix.variant }}
         run: test/fetch-artifact.sh "vm-$VARIANT"
+      # Homebrew has no Intel bottles: see the script
       - if: runner.os == 'macOS'
-        run: brew install qemu
+        run: test/install-qemu-macos.sh
+      # Pinned, not choco: its newest qemu was a release candidate whose
+      # installer lacked DLLs, so qemu hung without a word; see the script
       - if: runner.os == 'Windows'
         shell: bash
-        # qemu.weilnetz.de and the Chocolatey feed (504) have both failed from
-        # a runner. On the feed's failure choco exits 0, so test for qemu.
-        run: |
-          export PATH="$PATH:/c/Program Files/qemu"
-          for i in 1 2 3 4 5; do
-            choco install -y --no-progress qemu || true
-            command -v qemu-system-x86_64 && break
-            [ "$i" -lt 5 ] || { echo "qemu did not install" >&2; exit 1; }
-            sleep $((i * 30))
-          done
-          echo 'C:\Program Files\qemu' >> "$GITHUB_PATH"
+        run: test/install-qemu-windows.sh
       - shell: bash
         env:
           SMOKE_INFERENCE: ${{ runner.os != 'macOS' && '1' || '0' }}

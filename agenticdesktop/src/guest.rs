@@ -906,12 +906,7 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
                         .unwrap();
                     std::os::unix::fs::symlink(from, bin.join(tool)).unwrap();
                 }
-                std::fs::write(bin.join("sudo"), "#!/bin/sh\nshift\nexec \"$@\"\n").unwrap();
-                std::process::Command::new("chmod")
-                    .arg("+x")
-                    .arg(bin.join("sudo"))
-                    .status()
-                    .unwrap();
+                crate::files::write_script(bin.join("sudo"), "#!/bin/sh\nshift\nexec \"$@\"\n");
                 Self { dir, bin, home }
             }
 
@@ -924,25 +919,16 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
             }
 
             fn run(&self, script: &str, args: &[&str]) -> Output {
-                // A shim written a moment ago can be "Text file busy" when another
-                // test thread forks just then: try again.
-                for _ in 0..40 {
-                    let o = Command::new(tool("bash"))
-                        .arg("-c")
-                        .arg(self.confine(script))
-                        .arg("agenticdesktop")
-                        .args(args)
-                        .env_clear()
-                        .env("PATH", &self.bin)
-                        .env("HOME", &self.home)
-                        .output()
-                        .unwrap();
-                    if !String::from_utf8_lossy(&o.stderr).contains("Text file busy") {
-                        return o;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                panic!("the shim stayed busy");
+                Command::new(tool("bash"))
+                    .arg("-c")
+                    .arg(self.confine(script))
+                    .arg("agenticdesktop")
+                    .args(args)
+                    .env_clear()
+                    .env("PATH", &self.bin)
+                    .env("HOME", &self.home)
+                    .output()
+                    .unwrap()
             }
 
             fn root(&self) -> PathBuf {
@@ -1158,16 +1144,10 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
                 "[storage]\ngraphroot=\"/host\"\n",
             )
             .unwrap();
-            std::fs::write(
+            crate::files::write_script(
                 sb.bin.join("podman"),
                 "#!/bin/sh\necho \"config=$XDG_CONFIG_HOME data=$XDG_DATA_HOME\"\n",
-            )
-            .unwrap();
-            std::process::Command::new("chmod")
-                .arg("+x")
-                .arg(sb.bin.join("podman"))
-                .status()
-                .unwrap();
+            );
             assert!(sb.run(&isolate_script(), &[]).status.success());
             let argv = tool_argv("podman", &[]);
             let o = sb.run(argv[2].to_str().unwrap(), &[]);
@@ -1187,16 +1167,10 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
         #[test]
         fn the_passthrough_gets_the_guest_environment_and_verbatim_arguments() {
             let sb = Sandbox::new("gsh-passthrough");
-            std::fs::write(
+            crate::files::write_script(
                 sb.bin.join("openshell"),
                 "#!/bin/sh\necho \"config=$XDG_CONFIG_HOME state=$XDG_STATE_HOME tls=$OPENSHELL_LOCAL_TLS_DIR\"\nfor a in \"$@\"; do echo \"arg=[$a]\"; done\n",
-            )
-            .unwrap();
-            std::process::Command::new("chmod")
-                .arg("+x")
-                .arg(sb.bin.join("openshell"))
-                .status()
-                .unwrap();
+            );
             let args = [
                 OsString::from("sandbox"),
                 "a b".into(),

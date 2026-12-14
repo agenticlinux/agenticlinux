@@ -332,15 +332,18 @@ pub fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Writes a script and makes it executable, for tests.
+/// What the integration tests share, so a script written by a unit test is made the same way.
+#[cfg(all(test, unix))]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+/// Writes a script and makes it executable, for tests; it can be run at once (see `common::script`).
 #[cfg(test)]
-pub fn write_script(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
+pub fn write_script(path: impl AsRef<Path>, text: &str) {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    common::script(path.as_ref(), text);
+    #[cfg(not(unix))]
+    std::fs::write(path, text).unwrap();
 }
 
 /// Holds the instance lock, as a running app does, for tests.
