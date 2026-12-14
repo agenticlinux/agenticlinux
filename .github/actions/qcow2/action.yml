@@ -17,9 +17,10 @@ runs:
         NAME: ${{ inputs.name }}
         VERSION: ${{ inputs.version }}
       run: |
-        # As in Build: refresh the lists first, a stale one has 404'd
+        # As in Build: refresh the lists first, a stale one has 404'd, and
+        # from Ubuntu's sources only (a third-party one answered 403)
         for i in 1 2 3; do
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-utils && break
+          .github/apt-install.sh qemu-utils && break
           [ "$i" -lt 3 ] || exit 1
           sleep 30
         done
