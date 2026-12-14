@@ -213,17 +213,20 @@ if [ "$DISTRO" = centos ]; then
   dnf -y distro-sync nftables
   dnf -y install epel-release
   crb enable
-  # Cisco's openh264 build, as fedora-cisco-openh264 on Fedora; EPEL 10's
-  # epel-release no longer ships the repo file EPEL 9's had
-  cat > /etc/yum.repos.d/epel-cisco-openh264.repo <<EOF
-[epel-cisco-openh264]
-name=Extra Packages for Enterprise Linux ${RELEASE} openh264 (From Cisco) - \$basearch
-metalink=https://mirrors.fedoraproject.org/metalink?repo=epel-cisco-openh264-${RELEASE}&arch=\$basearch
-enabled=1
+  epel_repo() { # id, name, metalink repo, enabled
+    cat > "/etc/yum.repos.d/$1.repo" <<EOF
+[$1]
+name=Extra Packages for Enterprise Linux ${RELEASE} $2 - \$basearch
+metalink=https://mirrors.fedoraproject.org/metalink?repo=$3&arch=\$basearch
+enabled=$4
 metadata_expire=14d
 gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-${RELEASE}
 EOF
+  }
+  # Cisco's openh264 build, as fedora-cisco-openh264 on Fedora; EPEL 10's
+  # epel-release no longer ships the repo file EPEL 9's had
+  epel_repo epel-cisco-openh264 "openh264 (From Cisco)" "epel-cisco-openh264-${RELEASE}" 1
 fi
 # dnf has no mirror list to fail over in for these two bare URLs.
 # mirrors.rpmfusion.org redirects to one mirror, and when that stalls
@@ -252,6 +255,38 @@ done
 # CentOS, KDE Plasma from EPEL, plus the groups their installer environments
 # add. Not Core and Standard: the image is complete already, and they pin
 # tools to package versions the image is ahead of, failing the transaction.
+#
+# EPEL rebuilds KDE for each Qt of CentOS's appstream, package by package, and
+# until it is done the group can conflict (on 9 December, KDE Frameworks on Qt
+# 6.11 and Plasma on 6.10). Retrying does not help, so a conflict moves the
+# next try to the previous EPEL minor release, which is frozen and consistent.
+# dnf prints "Problem" for a conflict, and not for a network failure. The
+# first try is always the current EPEL. The lookup is here, not above, so only
+# a centos-kde build that needs it depends on it, and a failed one is just no
+# fallback. The repositories are removed again below: they must not ship.
+kde_repos=() kde_older=() kde_looked_up=""
+desktop_group() {
+  local meta minor m
+  dnf_try "${kde_repos[@]}" -y group install "$@" 2>&1 | tee /tmp/kde-group.log && return
+  [ "$groups" = kde-desktop ] && grep -Eq '^ *Problem( [0-9]+)?:' /tmp/kde-group.log || return 1
+  if [ -z "$kde_looked_up" ]; then
+    kde_looked_up=1
+    meta=$(curl --retry 2 --max-time 60 "https://mirrors.fedoraproject.org/metalink?repo=epel-${RELEASE}s&arch=$(uname -m)") || meta=""
+    minor=$(sed -n "s|.*/epel/${RELEASE}\.\([0-9][0-9]*\)/.*|\1|p" <<<"$meta" | sort -n | tail -n 1)
+    if [[ $minor =~ ^[0-9]+$ ]]; then
+      for ((m = minor - 1; m >= 0 && m >= minor - 3; m--)); do
+        epel_repo "epel-${RELEASE}.$m" "minor release $m" "epel-${RELEASE}.$m" 0
+        kde_older+=("epel-${RELEASE}.$m")
+      done
+    fi
+  fi
+  if [ ${#kde_older[@]} -gt 0 ]; then
+    echo "EPEL's current packages conflict: trying ${kde_older[0]}" >&2
+    kde_repos=(--disablerepo=epel --enablerepo="${kde_older[0]}")
+    kde_older=("${kde_older[@]:1}")
+  fi
+  return 1
+}
 if [ "$DISTRO" = centos ]; then
   case "$VARIANT" in
     centos-gnome) groups="gnome-desktop workstation-product" ;;
@@ -260,8 +295,9 @@ if [ "$DISTRO" = centos ]; then
   esac
   if [ -n "$groups" ]; then
     # shellcheck disable=SC2086
-    dnf -y group install base-graphical fonts input-methods multimedia hardware-support \
+    retry desktop_group base-graphical fonts input-methods multimedia hardware-support \
       guest-desktop-agents networkmanager-submodules desktop-accessibility $groups
+    rm -f /etc/yum.repos.d/epel-"$RELEASE".[0-9]*.repo
   fi
 fi
 
