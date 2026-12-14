@@ -224,8 +224,9 @@ if [ "$inference" != 0 ]; then
       local repo=ggml-org/llama.cpp
       local url=https://github.com/$repo/releases/download
       local api=https://api.github.com/repos/$repo
-      get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "$@"; }
-      # get with the token, which set -x would print: tracing is off for it
+      get() { curl -fsS --retry 5 --retry-all-errors --retry-delay 10 "$@"; }
+      # get with the token, which set -x would print: tracing is off for it;
+      # no -L, so the token never reaches a redirect target
       gh_get() {
         local rc=0
         { set +x; } 2>/dev/null
@@ -237,15 +238,17 @@ if [ "$inference" != 0 ]; then
       # answers with a redirect to the file), else, or if that fails, from the
       # download URL
       asset() {
-        local id=
+        local id='' loc=''
         # -v, not -n "$GH_TOKEN": set -x would print the token
         if [[ -v GH_TOKEN ]]; then
           id=$(gh_get "$api/releases/tags/$1" | jq -r --arg name "$2" '.assets[] | select(.name == $name) | .id') || id=
-          if [ -n "$id" ] && gh_get -H "Accept: application/octet-stream" -o "$3" "$api/releases/assets/$id"; then
+          if [ -n "$id" ] &&
+            loc=$(gh_get -H "Accept: application/octet-stream" -o /dev/null -w '%{redirect_url}' "$api/releases/assets/$id") &&
+            [ -n "$loc" ] && get -L -o "$3" "$loc"; then
             return 0
           fi
         fi
-        get -o "$3" "$url/$1/$2"
+        get -L -o "$3" "$url/$1/$2"
       }
       case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) return 1 ;; esac
       dl=$(mktemp)

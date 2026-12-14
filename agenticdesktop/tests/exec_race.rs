@@ -15,7 +15,14 @@ fn a_script_just_written_runs_while_other_threads_fork() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let stop = AtomicBool::new(false);
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
     std::thread::scope(|s| {
+        let guard = Stop(&stop);
         for _ in 0..4 {
             s.spawn(|| {
                 while !stop.load(Ordering::Relaxed) {
@@ -50,7 +57,7 @@ fn a_script_just_written_runs_while_other_threads_fork() {
             })
             .collect();
         let done: Vec<_> = writers.into_iter().map(|w| w.join()).collect();
-        stop.store(true, Ordering::Relaxed);
+        drop(guard);
         let runs: usize = done.into_iter().map(|n| n.unwrap()).sum();
         assert!(runs > 0);
     });
