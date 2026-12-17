@@ -25,6 +25,7 @@ pub mod signals;
 mod sni;
 pub mod ssh;
 pub mod status;
+pub mod timeline;
 pub mod tools;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tray;

@@ -1,0 +1,12 @@
+[Unit]
+Description=Grow the root partition and file system to the disk
+# Not StateDirectory=: it would take the per-user state below /var/lib/agenticdesktop for root
+ConditionPathExists=!/var/lib/agenticdesktop-growfs.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/agenticdesktop-growfs
+ExecStartPost=/usr/bin/touch /var/lib/agenticdesktop-growfs.done
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

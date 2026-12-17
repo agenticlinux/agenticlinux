@@ -3,7 +3,9 @@
 A tray app for AgenticLinux, in the style of Podman Desktop. It runs on the host
 and owns one VM. It runs the VM only through the
 [vmmbox](https://github.com/ericcurtin/vmmbox) CLI, boots the AgenticLinux
-cloud-init image in it, and connects the host to what is inside:
+desktop image in it (`agenticlinux:desktop`: an ordinary cloud-init image with an XFS root,
+no installer, no second boot),
+and connects the host to what is inside:
 
 - the host's `podman` talks to the VM's rootless podman;
 - the host's `openshell` talks to the OpenShell gateway in the VM;
@@ -14,7 +16,9 @@ cloud-init image in it, and connects the host to what is inside:
 ## Install
 
 You need vmmbox with `ps --json` (newer than 0.1.46; with an older one
-`agenticdesktop status` says "update vmmbox"):
+`agenticdesktop status` says "update vmmbox"). The default image, `agenticlinux:desktop`,
+also needs a vmmbox whose AgenticLinux variants include `desktop`; with an older one
+`AGENTICDESKTOP_IMAGE=agenticlinux:base` keeps the old behaviour (see below):
 
 - macOS: `brew install ericcurtin/tap/vmmbox`
 - Windows: `scoop bucket add vmmbox https://github.com/ericcurtin/scoop-bucket`, then `scoop install vmmbox`
@@ -60,9 +64,9 @@ itself.
 agenticdesktop                 # the tray app: boots the VM and keeps it connected
 agenticdesktop daemon          # the same lifecycle with no tray
 agenticdesktop status [--json] # state, VM, how to reach podman and OpenShell
-agenticdesktop start           # starts a daemon in the background, waits until Ready
-agenticdesktop stop            # power the VM off in under 30 s; also quits a running app
-agenticdesktop restart         # waits until the VM is Ready again
+agenticdesktop start           # starts a daemon in the background, waits until Ready, prints `Ready in <s> s`
+agenticdesktop stop            # power the VM off in under 30 s (under a second with the desktop image); also quits a running app
+agenticdesktop restart         # waits until the VM is Ready again, prints `Ready in <s> s`
 agenticdesktop shell           # a shell in the VM
 agenticdesktop podman ps -a    # the VM's podman, in the current directory
 agenticdesktop openshell sandbox list   # the VM's openshell
@@ -72,9 +76,9 @@ agenticdesktop --version
 
 The tray menu has two items, **Open** and **Quit**. A left click on the tray icon on
 Linux, and a double click on Windows, is Open. Open shows the web UI in the default
-browser: the state (Pulling image, Starting, Staging the full OS, Configuring, Ready,
-Shutting down, or Error with a reason), a progress bar for the image download and the
-OS staging, and whether Podman and OpenShell are ready: nothing to copy, `podman` and
+browser: the state (Pulling image, Starting, Configuring, Ready,
+Shutting down, or Error with a reason; Staging the full OS only for the old image), a progress bar for the image download
+(and the old image's OS staging), and whether Podman and OpenShell are ready: nothing to copy, `podman` and
 `openshell` in a terminal just work (see the launchers below). `status` and the log say more.
 
 The web UI is served on `127.0.0.1:17672` (any free port when that is taken; the log says
@@ -83,7 +87,7 @@ which), to this host only, and refuses requests whose `Host` is not its own. The
 writing, which vmmbox itself reports only on a terminal. The OS staging inside the VM is the share
 of the image's layers (by compressed size, from `skopeo inspect`) that are in the guest's ostree
 repository, looked at every few seconds; once all are there the page says it is installing,
-which has no total and shows no percentage.
+which has no total and shows no percentage. (The staging is for the old `agenticlinux:base` image only.)
 
 - `start` waits for Ready. It believes the status only of the daemon it started or one that is still alive.
 - `restart` waits for the restart it asked for, counted by the `restarts` counter in the status file, not for an older Ready.
@@ -105,7 +109,7 @@ json, last-stop json). They are opened without following symlinks and must be
 regular files of the user. `XDG_RUNTIME_DIR` and `USER` no longer matter.
 
 `stop` and `restart` reach a running app through two request files there,
-`agenticdesktop-<uid>-quit` and `-restart`, polled every 250 ms. The app claims a
+`agenticdesktop-<uid>-quit` and `-restart`, polled every 40 ms (two failed renames per look). The app claims a
 request by renaming it to its own path before reading it. A pending quit is taken
 before a pending restart. A request that is not a regular file of the user
 (symlink, FIFO, someone else's) is dropped unread. A restart asked for while
@@ -150,7 +154,8 @@ ours. Any other `podman` or `openshell` in `DIR` is refused and left alone.
 
 | Variable | Meaning |
 |----------|---------|
-| `AGENTICDESKTOP_IMAGE` | what `vmmbox run` takes: `agenticlinux` (default), `agenticlinux:kde`, ... The VM is named `agenticlinux` whatever the variant. |
+| `AGENTICDESKTOP_IMAGE` | what `vmmbox run` takes: `agenticlinux:desktop` (default), `agenticlinux:base` (the old cloud-init image that stages the full OS), `agenticlinux:kde`, ... The VM is named `agenticlinux` whatever the variant. |
+| `AGENTICDESKTOP_TIMING` | `1`: `start` and `restart` also print the phases of the start (see "Timings"). The log has them always. |
 | `AGENTICDESKTOP_VMMBOX` | the vmmbox to use. Without it: next to this executable, `PATH`, `/opt/homebrew/bin`, `/home/linuxbrew/.linuxbrew/bin`, `/usr/local/bin`, Scoop's shims. |
 | `AGENTICDESKTOP_OPENSHELL_PORT` | the host's loopback port for the gateway (default 17671) |
 | `AGENTICDESKTOP_SSH` | a program to use instead of searching, or `none` for a host without it |
@@ -161,12 +166,12 @@ ours. Any other `podman` or `openshell` in `DIR` is refused and left alone.
 The engine (`src/engine.rs`) is one thread with a state machine. The tray, the
 daemon and the tests only watch it and send it Quit or Restart.
 
-1. **Boot or adopt.** `vmmbox ps -a --json` says what exists. A running VM is adopted. Otherwise `vmmbox run <image>` pulls, creates and starts it.
-2. **Staging (first run).** The cloud-init image is small and stages the full OS in the background (`agenticlinux-stage.service`, `bootc switch`). A probe in the VM tells whether the full OS is running. When a deployment is staged and the unit is done, the engine stops and runs the VM again. A failed stage unit is an Error that points at `journalctl -u agenticlinux-stage`. While the download runs, the state is Staging with its age and size.
-3. **Configuring.** Idempotent scripts first write the isolation files (next section), then enable linger, enable and start `podman.socket` and `openshell-gateway`, wait for the gateway on 127.0.0.1:17670 in the VM, and register it for the VM's own `openshell` (inside the VM).
-4. **Ready** means the units are up, the gateway answers, and the guest's podman answers `GET /_ping` with `200 OK` on `/run/user/<uid>/podman/podman.sock`. A listening socket is not proof. The ask is repeated for up to 90 s, then the state is Error with the last podman journal lines. While Ready, podman is asked every 30 s, and two failed asks in a row turn the state into Error.
+1. **Boot or adopt.** `vmmbox ps -a --json` says what exists. A running VM is adopted. Otherwise `vmmbox run <image>` pulls (only if the image is missing), creates and starts it; it returns once the guest has let it log in over ssh. A VM that exists keeps the image it was made from, unless `AGENTICDESKTOP_IMAGE` names one: an old `agenticlinux:base` VM takes the old path below with no setting at all.
+2. **Configuring (desktop image).** The guest is an ordinary cloud-init VM: vmmbox's first-boot seed creates the host's account (name, uid, gid), installs the ssh key and mounts the shared home. What belongs to AgenticDesktop is done by `/usr/lib/agenticdesktop/provision.sh` in the image, which the engine runs once per start, as root, in one ssh login (`vmmbox run <image> bash -c ...`, which also waits while the guest still refuses ssh): `sudo -n env VMMBOX_USER=<name> VMMBOX_UID=<uid> VMMBOX_GID=<gid> VMMBOX_HOME=<host home as the guest sees it> /usr/lib/agenticdesktop/provision.sh`. The script is idempotent and takes a few milliseconds when nothing changes. It writes the per-user state and config files outside the shared home (next section), sets linger, starts `podman.socket` and `openshell-gateway.service` without waiting for them (a user preset in the image enables them for every user) and registers the gateway for the VM's own `openshell` (a user unit ordered after the gateway). It prints status lines (`isolation=`, `next_boot=`, `state=`) that the engine reads. A guest without the script, a script that fails, and one that prints no status are each an Error that says so. The host's side comes up beside it: both forwarders start (steps 5 and 6), then podman and the gateway are asked together every 15 ms through the forwards, until podman answers `GET /_ping` with `200 OK` and the gateway answers a TLS hello. A listening socket is not proof. Ready is published in the same change as the last answer. If they do not answer within 90 s the state is Error: with podman's journal lines when podman is the one that is silent, naming the gateway otherwise. While Ready, podman is asked every 30 s, and two failed asks in a row turn the state into Error. A host with no OpenSSH client asks inside the guest instead (one `vmmbox run` each, so slower).
+3. **Old image (`agenticlinux:base`).** The cloud-init image is small and stages the full OS in the background (`agenticlinux-stage.service`, `bootc switch`). A probe in the VM tells whether the full OS is running. When a deployment is staged and the unit is done, the engine stops and runs the VM again. A failed stage unit is an Error that points at `journalctl -u agenticlinux-stage`. While the download runs, the state is Staging with its age and size. Then idempotent scripts write the isolation files (next section), enable linger, enable and start `podman.socket` and `openshell-gateway`, wait for the gateway on 127.0.0.1:17670 in the VM, and register it for the VM's own `openshell`. Ready needs the same two answers. To switch an old VM to the desktop image: `agenticdesktop stop`, `vmmbox rm agenticlinux` (the VM's own disk goes; your shared home does not), then `agenticdesktop start`. To stay on the old image for a new VM: `AGENTICDESKTOP_IMAGE=agenticlinux:base`.
+4. **States.** Desktop image: Checking, then Pulling image (only when the image is not on disk yet; the bar follows the downloaded file), Starting (a created or stopped VM, until Ready), Configuring (only when `provision.sh` reports that it changed something: a created VM, a new user), Ready. A start of a VM that is already provisioned stays Starting until Ready; an adopted one stays Checking (its waiting for the answers shows as detail text). There is no Staging and no second boot.
 5. **Podman on the host.** vmmbox picks a new ssh port at each boot. On unix a supervised `ssh -N -L` forwards the VM's podman socket to `<state dir>/podman.sock` for `DOCKER_HOST=unix://...` clients that are not the launcher's (an IDE, say). If the state directory cannot be used, the cache dir's `agenticdesktop` is tried, then `/tmp/agenticdesktop-<uid>`. The socket path is at most 99 bytes, always in a verified private directory, never a shared path. Nothing is registered with a host `podman`.
-6. **OpenShell on the host.** A supervised `ssh -N -L 127.0.0.1:17671:127.0.0.1:17670` (`AGENTICDESKTOP_OPENSHELL_PORT` changes the host's port) puts the gateway on the host, for clients that are not the launcher's. Forwarders restart with backoff, and at once when the VM's ssh port changes. Nothing is registered with a host `openshell`.
+6. **OpenShell on the host.** A supervised `ssh -N -L 127.0.0.1:17671:127.0.0.1:17670` (`AGENTICDESKTOP_OPENSHELL_PORT` changes the host's port) puts the gateway on the host, for clients that are not the launcher's. Forwarders restart with backoff (200 ms, doubling up to 30 s), and at once when the VM's ssh port changes. Nothing is registered with a host `openshell`.
 7. **Quit** (tray Quit, `agenticdesktop stop`, SIGTERM, SIGINT, SIGHUP, a Windows console close or logoff) stops the forwarders, then powers the VM off. The process exits after that. A second Quit waits for the first. If the app is killed hard, the next start adopts the running VM.
 
 ### The VM and your home directory
@@ -180,6 +185,7 @@ the host's home. The app keeps its data out of it, with files written by sudo un
 - the XDG directories of podman and the gateway: drop-ins in `/etc/systemd/user` for `podman.service` and `openshell-gateway.service` read `.env` files there. The gateway unit is `ProtectSystem=strict`, so its drop-in makes the directory writable and repeats `ExecStartPre`;
 - `agenticdesktop podman` and `openshell` load the same `.env` files. They set `XDG_CONFIG_HOME` and `XDG_DATA_HOME`, so a containers `storage.conf` in the shared home is not read by them or by the units. They refuse to run in a VM that is not set up yet (run `agenticdesktop start`);
 - `agenticdesktop shell` is a plain shell, so a `storage.conf` or openshell config in the shared home still applies there.
+- A command run over ssh has no login session, and rootless podman then warns that there is no systemd user session. The image configures podman's `cgroupfs` manager and file event log for that. The app also sets `XDG_RUNTIME_DIR=/run/user/<uid>` (and `DBUS_SESSION_BUS_ADDRESS` when `/run/user/<uid>/bus` exists) in `agenticdesktop podman`, `openshell` and `shell` when the login brought none.
 
 User services of the host account are kept out of the VM too:
 
@@ -190,17 +196,58 @@ User services of the host account are kept out of the VM too:
 The same provisioning writes `DefaultTimeoutStopSec=8s` drop-ins for the system and
 user managers, also from the next VM boot, so a power off is quick.
 
+### Timings
+
+Every start records how long each phase took, in milliseconds since the start of the cycle (a
+restart counts from the request, with its power off). The log has one line per phase
+(`timing: podman_answers at 2039 ms (warm start)`), `agenticdesktop status` a `Last start` line, and
+`status --json` a `timing` object (all fields optional; `null` when there was no start yet):
+
+| Field | Phase |
+|-------|-------|
+| `kind` | `cold` (no VM yet), `warm` (a stopped VM), `adopted` (a running VM), `legacy` (the old image) |
+| `power_off_ms` | a restart's power off |
+| `vm_found_ms` | `vmmbox ps` answered |
+| `pulled_ms` | the image and the QEMU bundle were downloaded (only when this start pulled) |
+| `vm_up_ms` | `vmmbox run` returned: the VM runs and the guest accepted an ssh login |
+| `provisioned_ms` | `provision.sh` ran in the guest (desktop image only; the guest has started podman's socket and the gateway) |
+| `ssh_ok_ms` | the first forwarder's ssh connection is up |
+| `forwarders_ready_ms` | both forwards are bound on the host (never missing in a Ready start that forwards) |
+| `podman_answers_ms`, `gateway_answers_ms` | the first successful ask of each, through its own forward once that is bound (they run at once, so either can come first, and `forwarders_ready_ms` may fall between them) |
+| `ready_ms` | Ready was published; at most one probe interval after the later answer |
+
+`start` and `restart` print `Ready in <seconds> s` measured by the command itself, a few
+milliseconds more than `ready_ms` (the daemon's start and one look at the status file, every 10 ms).
+With `AGENTICDESKTOP_TIMING=1` they also print the phases. How to read them: `vm_up_ms` is
+vmmbox (QEMU, the guest boot, sshd); `provisioned_ms - vm_up_ms` is one ssh login that runs
+`provision.sh` (the forwarders bind during it, so `ssh_ok_ms` and `forwarders_ready_ms` usually fall
+before `provisioned_ms`); what follows until the answers is the guest's own services coming up.
+The app adds no waiting of its own to that.
+
+`bench/bench.sh` repeats starts and prints the median, minimum and maximum of every phase:
+
+```sh
+AGENTICDESKTOP=$PWD/target/release/agenticdesktop VMMBOX=vmmbox bench/bench.sh -n 10            # cold, warm, adopted
+AGENTICDESKTOP=... VMMBOX=... bench/bench.sh -n 10 --warm                                       # one mode
+VMMBOX_HOME=/scratch/vmmbox-home AGENTICDESKTOP=... VMMBOX=... bench/bench.sh --first-install -n 3
+```
+
+Cold removes the VM and the app's state files (not the pulled image or the QEMU bundle); warm
+stops the app (and so the VM) before each start; adopted kills the app and its ssh forwards
+without stopping the VM; `--first-install` deletes `VMMBOX_HOME` before each run (give it a scratch
+directory). It needs python3 for the JSON.
+
 ### Power off in under 30 seconds
 
 One bounded path (`src/poweroff.rs`) serves Quit, `stop`, `restart` and the daemon's
 shutdown. The budget is 30 s from the request to "the VM is off":
 
-- `vmmbox stop` asks the guest to power off, and a guest-side step stops the app's user units and syncs the disks (5 s at most);
+- `vmmbox stop` asks the guest to power off, and (old image only) a guest-side step stops the app's user units and syncs the disks (5 s at most). The desktop image stops its units and syncs in its own shutdown (short stop timeouts), and the step costs a login, so it is skipped;
 - the guest gets 15 s to go gracefully, then `vmmbox stop` is killed;
 - if QEMU still runs, it gets SIGTERM, up to 5 s, then SIGKILL, up to 5 s (`taskkill /T /F` on Windows), after checking that the pid is a QEMU;
 - with QEMU gone, `virtiofsd` gets 2 s to exit by itself, then SIGTERM and SIGKILL, 1 s each (macOS and Linux).
 
-A forced stop is a power cut for the guest, and the next boot replays its journals.
+With the desktop image a power off takes about half a second (vmmbox's own). A forced stop is a power cut for the guest, and the next boot replays its journals.
 The log says what happened, and `agenticdesktop status` has a `Last stop:` line
 (`status --json` has `stopped_forced`, `last_stop_seconds` and `last_stop`). A QEMU
 that survives SIGKILL is reported as an Error and `stop` exits 1.
@@ -218,7 +265,8 @@ is the request files, and `src/files.rs` is the state directory.
 ## Troubleshooting
 
 - **`vmmbox not found`**: install it, or set `AGENTICDESKTOP_VMMBOX`. **`too old (no ps --json)`**: update it.
-- **Staging seems stuck**: the full OS is several GB. In `agenticdesktop shell`, run `journalctl -fu agenticlinux-stage` and `bootc status`.
+- **Staging seems stuck** (old image only): the full OS is several GB. In `agenticdesktop shell`, run `journalctl -fu agenticlinux-stage` and `bootc status`.
+- **Error: `the VM's image has no /usr/lib/agenticdesktop/provision.sh`** or `could not provision the VM`: the VM was made from an image without the script, or the script failed (the message has its output). `agenticdesktop stop`, `vmmbox rm agenticlinux`, then `agenticdesktop start` makes the VM again from the current image.
 - **A launcher says `agenticdesktop is not running`**: the app is not Ready. Run `agenticdesktop start`.
 - **Plain `podman` is still the host's own**: this terminal predates the launchers' `PATH` entry, or has run `podman` before. Open a new tab, or `hash -r`. `agenticdesktop status` says which `podman` comes first.
 - **OpenShell says the gateway is not running**: in `agenticdesktop shell`, run `systemctl --user status openshell-gateway`. Another gateway may hold the host port; set `AGENTICDESKTOP_OPENSHELL_PORT`.
@@ -229,9 +277,17 @@ is the request files, and `src/files.rs` is the state directory.
 
 ## Not verified
 
-Not tried on a real VM here: the effect of the user-manager and stop-timeout
-drop-ins on a real guest boot, a real power off, and the Windows and macOS
-front-ends and packages.
+The desktop image path was run on Linux x86_64 with KVM only, on a shared and busy host,
+against the cloud-init desktop image. Not built or run here: macOS (HVF), Windows (WHPX) and
+aarch64, the tray front-ends and the packages (there is no Windows or macOS toolchain on the test
+machine, so the `cfg` paths could not even be type-checked). The new code adds no platform calls,
+but note that Windows has no unix sockets in std, so there podman is asked through the guest (one
+`vmmbox run`) and only the gateway through the forwarded port. What `VMMBOX_HOME` is on a Windows
+host (the host home path as the guest sees it) was not checked. The old `agenticlinux:base` path
+was kept unchanged but not run against a real VM in this work (the unit and process tests with the
+fake vmmbox cover it). The rootless podman warning about a missing systemd user session did not
+appear on the desktop image in any combination tried, with or without the image's podman
+configuration, so the app's session variables are not shown to matter there.
 
 ## Building and testing
 
@@ -246,8 +302,8 @@ cargo run -- daemon             # headless
 The release build makes `agenticdesktop` and `agenticdesktop-tray`. Windows ships
 both. Linux and macOS package only `agenticdesktop`.
 
-- The unit tests use a fake `Driver`. The guest scripts also run for real with bash against a scratch directory standing in for `/etc` and `/var/lib`.
-- `tests/daemon.rs` runs the real binary against a fake vmmbox: boot, adoption, staging then restart, `status` while starting, Quit by signal or `stop`, a `vmmbox stop` that never returns and a fake QEMU that is ended, and `start`, `restart` and `stop` against stale and slow state (Unix only).
+- The unit tests use a fake `Driver`: the desktop start (provisioning once per start, for the right account; a missing script, a failing one and one that prints no status), and the old image taking its own path. The old image's guest scripts also run for real with bash against a scratch directory standing in for `/etc` and `/var/lib`.
+- `tests/daemon.rs` runs the real binary against a fake vmmbox: boot, adoption, staging then restart (old image), the desktop image's start (one provisioning run, no staging, `Ready in`, the timing in `status --json`, an image without `provision.sh`), `status` while starting, Quit by signal or `stop`, a `vmmbox stop` that never returns and a fake QEMU that is ended, and `start`, `restart` and `stop` against stale and slow state (Unix only).
 - `tests/launcher.rs` (Unix only) runs the binary as `podman` and `openshell` in front of fake host clients that must never run, a fake status file and lock: the VM's tool with the arguments untouched, the not-ready message, and `launchers install` and `remove`. `tests/exes.rs` checks the Windows exe subsystems.
 - Hidden, debug-only hooks keep tests from leaving daemons: `AGENTICDESKTOP_TEST_EXIT_AFTER_SECS` and `AGENTICDESKTOP_TEST_STOP_BUDGET_MS`.
 - `packaging/version.sh` prints `<MAJOR>.<MINOR>.<commit count>` (`--apply` writes it into `Cargo.toml` and `Cargo.lock`). `packaging/render.sh` renders the Homebrew and Scoop templates from a checksum file.

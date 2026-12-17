@@ -1,0 +1,1 @@
+kargs = ["quiet", "loglevel=3", "audit=0", "systemd.show_status=0", "tsc=reliable", "8250.nr_uarts=1", "cryptomgr.notests", "systemd.tty.term.console=dumb", "systemd.tty.columns.console=80", "systemd.tty.rows.console=25", "modules_load=xfs"]

@@ -39,6 +39,7 @@ impl std::fmt::Display for Error {
 pub struct Cancel {
     flag: Arc<AtomicBool>,
     deadline: Option<Instant>,
+    parent: Option<Arc<Cancel>>,
 }
 
 impl Cancel {
@@ -47,6 +48,15 @@ impl Cancel {
         Self {
             flag: Arc::default(),
             deadline: Some(deadline),
+            parent: None,
+        }
+    }
+
+    /// Cancelled by itself, by `deadline`, or when `self` is cancelled.
+    pub fn child_until(&self, deadline: Instant) -> Self {
+        Self {
+            parent: Some(Arc::new(self.clone())),
+            ..Self::until(deadline)
         }
     }
 
@@ -55,7 +65,9 @@ impl Cancel {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.flag.load(Ordering::SeqCst) || self.deadline.is_some_and(|d| Instant::now() >= d)
+        self.flag.load(Ordering::SeqCst)
+            || self.deadline.is_some_and(|d| Instant::now() >= d)
+            || self.parent.as_ref().is_some_and(|p| p.is_cancelled())
     }
 }
 
@@ -110,6 +122,10 @@ pub trait Driver: Send + Sync {
     fn helper_running(&self, pid: u32) -> bool;
     /// SIGTERM, or SIGKILL if `hard`, to the virtio-fs server `pid`, refused if it is not one.
     fn terminate_helper(&self, pid: u32, hard: bool) -> Result<(), Error>;
+    /// Whether vmmbox has `image` pulled already; `None` when that cannot be told.
+    fn has_image(&self, image: &str) -> Option<bool> {
+        crate::pull::present(image)
+    }
 }
 
 /// `cmd.spawn()`, retried on ETXTBSY (a script just written, while another thread forks).
@@ -138,6 +154,16 @@ pub enum Ending {
 
 /// How long descendants' output is read after the command exits.
 const DRAIN: Duration = Duration::from_millis(200);
+
+/// How often a running command is looked at: tight for a short one (a `ps` takes milliseconds, and the
+/// exit is noticed at the next look), looser the longer it runs.
+fn poll_after(running: Duration) -> Duration {
+    match running.as_millis() {
+        0..500 => Duration::from_millis(1),
+        500..5000 => Duration::from_millis(5),
+        _ => Duration::from_millis(50),
+    }
+}
 
 /// Runs `cmd` capturing output; stderr lines (ended by `\n` or `\r`) go to `on_line`.
 /// Killed when `cancel` is set or after `limit`.
@@ -207,12 +233,11 @@ pub fn run_child(
     };
     let mut ending = Ending::Exited;
     let status = loop {
-        match rx.recv_timeout(Duration::from_millis(50)) {
+        let poll = poll_after(started.elapsed());
+        match rx.recv_timeout(poll) {
             Ok((is_err, chunk)) => feed(is_err, chunk),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(poll),
         }
         if let Some(status) = child.try_wait()? {
             break status;
@@ -658,6 +683,13 @@ pub mod fake {
         pub podman_journal: String,
         /// The OpenShell gateway never listens.
         pub gateway_down: bool,
+        /// The desktop image's `provision.sh` is missing, or fails with this message.
+        pub provision_missing: bool,
+        pub fail_provision: Option<String>,
+        /// What a successful run printed: the status lines, or this text instead.
+        pub provision_says: Option<String>,
+        /// `provision.sh` has run once (a second run changes nothing).
+        pub provisioned: bool,
         /// The recorded virtio-fs server pid, and whether it is alive.
         pub fsd_pid: Option<u32>,
         pub fsd_up: bool,
@@ -667,6 +699,10 @@ pub mod fake {
         pub fsd_ignores_term: bool,
         /// `vmmbox stop` waits until something has run in the guest, so tests do not race.
         pub stop_waits_for_exec: bool,
+        /// The image the VM was made from (`ps` says it); empty is `agenticlinux:base`.
+        pub image: String,
+        /// Whether the image is already pulled.
+        pub image_present: bool,
         fsd_gone_seen: Option<Instant>,
     }
 
@@ -714,7 +750,11 @@ pub mod fake {
         fn info(s: &FakeState) -> VmInfo {
             VmInfo {
                 name: "agenticlinux".into(),
-                image: "agenticlinux:base".into(),
+                image: if s.image.is_empty() {
+                    "agenticlinux:base".into()
+                } else {
+                    s.image.clone()
+                },
                 status: if s.running { "running" } else { "stopped" }.into(),
                 pid: s.running.then_some(s.pid),
                 started_at: s.running.then_some(1_700_000_000),
@@ -796,6 +836,13 @@ pub mod fake {
             }
             let mut s = self.0.lock().unwrap();
             if !s.running {
+                if !s.exists {
+                    s.image = if image.contains(':') {
+                        image.to_string()
+                    } else {
+                        format!("{image}:base")
+                    };
+                }
                 Self::start(&mut s);
             }
             Ok(())
@@ -827,6 +874,34 @@ pub mod fake {
                     stderr: String::new(),
                 })
             };
+            if script.contains(crate::guest::PROVISION_MARK) {
+                if s.provision_missing {
+                    return Ok(Output {
+                        code: 127,
+                        stdout: String::new(),
+                        stderr: format!(
+                            "{} does not exist in the VM\n",
+                            crate::guest::PROVISION_PATH
+                        ),
+                    });
+                }
+                if let Some(why) = s.fail_provision.clone() {
+                    return Ok(Output {
+                        code: 1,
+                        stdout: String::new(),
+                        stderr: format!("{why}\n"),
+                    });
+                }
+                let changed = !s.provisioned;
+                s.provisioned = true;
+                if let Some(text) = s.provision_says.clone() {
+                    return ok(text);
+                }
+                let word = if changed { "changed" } else { "same" };
+                return ok(format!(
+                    "isolation={word}\nnext_boot={word}\nstate=/var/lib/agenticdesktop/1000\n"
+                ));
+            }
             if script.contains(crate::guest::PING_MARK) {
                 if s.podman_down || s.podman_failing_pings > 0 {
                     s.podman_failing_pings = s.podman_failing_pings.saturating_sub(1);
@@ -840,6 +915,16 @@ pub mod fake {
             }
             if script.contains(crate::guest::PODMAN_LOG_MARK) {
                 return ok(s.podman_journal.clone());
+            }
+            if script.contains(crate::guest::GATEWAY_MARK) {
+                if s.gateway_down {
+                    return Ok(Output {
+                        code: 1,
+                        stdout: String::new(),
+                        stderr: "the openshell gateway does not listen on 127.0.0.1:17670\n".into(),
+                    });
+                }
+                return ok("gateway=ok\n".into());
             }
             if script.contains(crate::guest::OPENSHELL_MARK) && s.gateway_down {
                 return Ok(Output {
@@ -996,6 +1081,10 @@ pub mod fake {
             s.fsd_up
         }
 
+        fn has_image(&self, _image: &str) -> Option<bool> {
+            Some(self.0.lock().unwrap().image_present)
+        }
+
         fn terminate_helper(&self, pid: u32, hard: bool) -> Result<(), Error> {
             let mut s = self.0.lock().unwrap();
             s.calls.push(format!(
@@ -1141,6 +1230,18 @@ echo '[{"name":"agenticlinux","image":"agenticlinux:base","status":"stopped","ke
         );
         assert!(!marker.exists(), "the command was started");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_child_cancel_follows_its_parent_but_not_the_reverse() {
+        let parent = Cancel::default();
+        let child = parent.child_until(Instant::now() + Duration::from_secs(60));
+        child.cancel();
+        assert!(!parent.is_cancelled());
+        let child = parent.child_until(Instant::now() + Duration::from_secs(60));
+        assert!(!child.is_cancelled());
+        parent.cancel();
+        assert!(child.is_cancelled());
     }
 
     #[test]

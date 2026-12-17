@@ -26,6 +26,9 @@ pub struct Timing {
     pub healthy_after: Duration,
     pub backoff: Duration,
     pub backoff_max: Duration,
+    /// Between looks at whether the local end is bound, until it is: ssh binds it within a
+    /// connection's time, and a stat or a refused connect costs next to nothing.
+    pub connect_poll: Duration,
 }
 
 struct Control {
@@ -182,6 +185,14 @@ impl Worker {
                 // A directory owned or openable by another user is an error, not something to chmod.
                 crate::files::ensure_private_dir(dir)?;
             }
+            // A socket left by a killed app would pass for the new forward being bound.
+            #[cfg(unix)]
+            if std::fs::symlink_metadata(path).is_ok_and(|m| {
+                use std::os::unix::fs::FileTypeExt;
+                m.file_type().is_socket()
+            }) {
+                let _ = std::fs::remove_file(path);
+            }
         }
         let mut cmd = Command::new(&self.ssh);
         cmd.args(forward_args(target, forward))
@@ -255,8 +266,14 @@ impl Worker {
             );
 
             let mut stopping = false;
+            let mut up = false;
             loop {
-                match self.wait(&current, Duration::from_millis(100)) {
+                let poll = if up {
+                    Duration::from_millis(100)
+                } else {
+                    self.timing.connect_poll
+                };
+                match self.wait(&current, poll) {
                     Wait::Stop => {
                         stopping = true;
                         break;
@@ -272,7 +289,8 @@ impl Worker {
                     Err(_) => break,
                     Ok(None) => {}
                 }
-                let up = Self::bound(&forward);
+                // ssh holds the local end until it exits, so once bound it stays so.
+                up = up || Self::bound(&forward);
                 self.set_state(if up {
                     LinkState::Up
                 } else {
@@ -328,6 +346,7 @@ mod tests {
             healthy_after: Duration::from_secs(60),
             backoff: Duration::from_millis(20),
             backoff_max: Duration::from_millis(80),
+            connect_poll: Duration::from_millis(5),
         }
     }
 
@@ -386,6 +405,35 @@ exec sleep 30"#;
         f.stop();
         assert_eq!(f.state(), LinkState::Idle);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_socket_left_by_a_killed_app_is_not_taken_for_the_new_forward() {
+        let dir = scratch("fwd-stale");
+        // A short path: a unix socket's name is limited to about a hundred bytes.
+        let short = PathBuf::from(format!("/tmp/agd-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&short);
+        std::fs::create_dir_all(&short).unwrap();
+        std::fs::set_permissions(&short, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let sock = short.join("podman.sock");
+        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        assert!(sock.exists());
+        // This ssh binds late: until then the forward is not up.
+        let ssh = fake_ssh(&dir, &format!("sleep 0.4\n{BIND}"));
+        let local = sock.to_string_lossy().into_owned();
+        let make = move |t: &Target| Forward {
+            local: Endpoint::Unix(local.clone()),
+            remote: Endpoint::Unix(t.podman_socket()),
+        };
+        let mut f = Forwarder::spawn("podman", ssh, make, timing(), None, |_| {});
+        f.set_target(Some(target(40001)));
+        until("ssh started", || !calls(&dir).is_empty());
+        assert_ne!(f.state(), LinkState::Up, "the stale file was removed");
+        until("up", || f.state() == LinkState::Up);
+        f.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&short).unwrap();
     }
 
     #[test]

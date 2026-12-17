@@ -1,0 +1,10 @@
+[Unit]
+Description=Grow the root file system to the disk, once, after the boot
+
+# Not part of the boot, and not in the first seconds either: the first login and the
+# first provisioning do not wait for it, and do not share the disk with it
+[Timer]
+OnActiveSec=25s
+
+[Install]
+WantedBy=timers.target

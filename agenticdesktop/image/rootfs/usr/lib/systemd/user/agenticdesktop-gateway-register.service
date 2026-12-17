@@ -1,0 +1,15 @@
+# Once the gateway listens, registers it for the VM's own openshell.
+[Unit]
+Description=Register the OpenShell gateway with the VM's openshell
+After=openshell-gateway.service
+Wants=openshell-gateway.service
+ConditionPathExists=/var/lib/agenticdesktop/%U/openshell.env
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/var/lib/agenticdesktop/%U/openshell.env
+# $$ is systemd's escape for $
+ExecStart=/usr/bin/bash -c 'i=0; while [ $$i -lt 900 ]; do (exec 3<>/dev/tcp/127.0.0.1/17670) 2>/dev/null && break; sleep 0.1; i=$$((i + 1)); done; openshell gateway add --local https://127.0.0.1:17670 >/dev/null 2>&1 || true'
+
+[Install]
+WantedBy=default.target

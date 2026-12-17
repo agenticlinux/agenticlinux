@@ -302,6 +302,19 @@ minutes (`journalctl -u agenticlinux-stage`). Once `bootc status` shows it stage
 `vmmbox stop agenticlinux` and run it again to boot AgenticLinux. `cloud/` builds
 it; `/Users` is a symlink into `/var` for vmmbox's macOS home mount.
 
+`agenticdesktop/` (a tray app) runs one such VM and connects the host's `podman`
+and `openshell` to it. `agenticdesktop/image/` builds a second, much smaller
+guest for it, `agenticlinux-desktop-<arch>.qcow2` (`vmmbox run agenticlinux:desktop`):
+the same kind of cloud-init qcow2 (the distribution's bootc image on an xfs root,
+UEFI), but not the desktop and nothing that stages another OS: rootless podman,
+the OpenShell CLI and gateway, cloud-init and ssh, with the firmware, emulators and
+services a VM never uses removed and the boot chain trimmed (about 620 MB, a
+`.sha256` beside it, on the latest release too; aarch64 is built in CI and was
+never booted). A fresh VM answers its first ssh command in about 11 s and a
+restart in about the same on an idle 16-core KVM host (x86_64, Linux only so far;
+macOS and Windows hosts are untested), see
+[agenticdesktop/image/README.md](agenticdesktop/image/README.md).
+
 The root filesystem (which holds `/var`, `/home` and `/root`) defaults to xfs
 for both `bootc install` and the ISO.
 

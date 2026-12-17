@@ -1,5 +1,5 @@
 //! Progress of the image download. vmmbox draws its bar only on a terminal, so the app watches the
-//! file vmmbox writes (`disk.qcow2.part`) and asks the release server how big it will be.
+//! file vmmbox writes (`disk.qcow2.part`) and asks the release server how big they will be.
 
 use crate::model::Progress;
 use std::path::PathBuf;
@@ -27,20 +27,41 @@ fn store() -> Option<PathBuf> {
     Some(data.join("vmmbox"))
 }
 
-/// The part file and the URL of `agenticlinux:<variant>` (`base` without one).
-fn locate(image: &str, root: PathBuf) -> Option<(PathBuf, String)> {
+/// What vmmbox keeps and downloads for an image: the finished disk, and each file in flight with the URL it comes from.
+struct Files {
+    disk: PathBuf,
+    parts: Vec<(PathBuf, String)>,
+}
+
+/// Where the release files are: `VMMBOX_AGENTICLINUX_URL` replaces it, as for vmmbox.
+fn base_url() -> String {
+    match std::env::var("VMMBOX_AGENTICLINUX_URL") {
+        Ok(u) if !u.trim().is_empty() => format!("{}/", u.trim().trim_end_matches('/')),
+        _ => format!("{URL_DIR}/"),
+    }
+}
+
+/// The files of `agenticlinux:<variant>` (`base` without one).
+fn locate(image: &str, root: PathBuf, base: &str) -> Option<Files> {
     let (distro, variant) = image.split_once(':').unwrap_or((image, "base"));
     let arch = std::env::consts::ARCH;
     (distro == "agenticlinux").then(|| {
-        (
-            root.join("images")
-                .join(distro)
-                .join(variant)
-                .join(arch)
-                .join("disk.qcow2.part"),
-            format!("{URL_DIR}/agenticlinux-{variant}-{arch}.qcow2"),
-        )
+        let dir = root.join("images").join(distro).join(variant).join(arch);
+        let parts = vec![(
+            dir.join("disk.qcow2.part"),
+            format!("{base}agenticlinux-{variant}-{arch}.qcow2"),
+        )];
+        Files {
+            disk: dir.join("disk.qcow2"),
+            parts,
+        }
     })
+}
+
+/// Whether vmmbox has `image` already (`None` where its store is not known).
+pub fn present(image: &str) -> Option<bool> {
+    let files = locate(image, store()?, &base_url())?;
+    Some(files.disk.is_file())
 }
 
 /// The size from the last response's `Content-Length` of a `curl -sIL` (after the redirects).
@@ -74,18 +95,18 @@ impl Drop for Watch {
     }
 }
 
-/// Watches the download of `image`: `report` gets the bytes so far every 250 ms while the file
-/// exists. An image or a host this does not know the file of reports nothing.
+/// Watches the download of `image`: `report` gets the bytes so far (all its files) every 250 ms while any exists.
+/// An image or a host this does not know the files of reports nothing.
 pub fn watch(image: &str, report: impl Fn(Progress) + Send + 'static) -> Watch {
-    match store().and_then(|root| locate(image, root)) {
-        Some((part, url)) => watch_file(part, Some(url), report),
+    match store().and_then(|root| locate(image, root, &base_url())) {
+        Some(files) => watch_files(files.parts, true, report),
         None => Watch(Arc::new(AtomicBool::new(true))),
     }
 }
 
-fn watch_file(
-    part: PathBuf,
-    url: Option<String>,
+fn watch_files(
+    parts: Vec<(PathBuf, String)>,
+    ask_size: bool,
     report: impl Fn(Progress) + Send + 'static,
 ) -> Watch {
     let stop = Arc::new(AtomicBool::new(false));
@@ -93,11 +114,22 @@ fn watch_file(
     let _ = std::thread::Builder::new()
         .name("pull".into())
         .spawn(move || {
-            let total = url.and_then(|u| content_length(&u));
+            let total = ask_size
+                .then(|| {
+                    parts
+                        .iter()
+                        .map(|(_, url)| content_length(url))
+                        .sum::<Option<u64>>()
+                })
+                .flatten();
             while !flag.load(Ordering::Relaxed) {
-                if let Ok(m) = std::fs::metadata(&part) {
+                let sizes: Vec<u64> = parts
+                    .iter()
+                    .filter_map(|(p, _)| std::fs::metadata(p).ok().map(|m| m.len()))
+                    .collect();
+                if !sizes.is_empty() {
                     report(Progress {
-                        done: m.len(),
+                        done: sizes.iter().sum(),
                         total,
                     });
                 }
@@ -121,18 +153,50 @@ mod tests {
     }
 
     #[test]
-    fn only_agenticlinux_images_have_a_known_part_file() {
-        let (part, url) = locate("agenticlinux:kde", PathBuf::from("/s")).unwrap();
+    fn only_agenticlinux_images_have_known_files() {
+        let f = locate("agenticlinux:kde", PathBuf::from("/s"), "http://h/").unwrap();
+        assert_eq!(f.parts.len(), 1);
+        let (part, url) = &f.parts[0];
         assert!(part.starts_with("/s/images/agenticlinux/kde/"));
         assert!(part.ends_with("disk.qcow2.part"));
-        assert!(url.starts_with(URL_DIR) && url.contains("-kde-"));
+        assert!(url.starts_with("http://h/") && url.contains("-kde-"));
         assert!(
-            locate("agenticlinux", PathBuf::from("/s"))
+            locate("agenticlinux", PathBuf::from("/s"), "http://h/")
                 .unwrap()
+                .parts[0]
                 .1
                 .contains("-base-")
         );
-        assert!(locate("fedora:44", PathBuf::from("/s")).is_none());
+        assert!(locate("fedora:44", PathBuf::from("/s"), "http://h/").is_none());
+    }
+
+    #[test]
+    fn the_desktop_image_is_one_disk_like_the_others() {
+        let f = locate("agenticlinux:desktop", PathBuf::from("/s"), "http://h/").unwrap();
+        let names: Vec<_> = f
+            .parts
+            .iter()
+            .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["disk.qcow2.part"]);
+        assert!(f.parts[0].1.contains("-desktop-"));
+        assert!(f.parts[0].1.ends_with(".qcow2"));
+        assert!(f.disk.ends_with(
+            "images/agenticlinux/desktop/".to_string() + std::env::consts::ARCH + "/disk.qcow2"
+        ));
+    }
+
+    #[test]
+    fn an_image_is_present_when_its_disk_is_there_not_its_part() {
+        let dir = crate::files::scratch("pull-present");
+        let f = locate("agenticlinux:desktop", dir.clone(), "http://h/").unwrap();
+        std::fs::create_dir_all(f.disk.parent().unwrap()).unwrap();
+        assert!(!f.disk.is_file());
+        std::fs::write(&f.parts[0].0, b"x").unwrap();
+        assert!(!f.disk.is_file(), "a download in flight is not an image");
+        std::fs::write(&f.disk, b"x").unwrap();
+        assert!(f.disk.is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -141,7 +205,7 @@ mod tests {
         let part = dir.join("disk.qcow2.part");
         let (tx, rx) = std::sync::mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
-        let watch = watch_file(part.clone(), None, move |p| {
+        let watch = watch_files(vec![(part.clone(), String::new())], false, move |p| {
             let _ = tx.lock().unwrap().send(p);
         });
         assert!(
