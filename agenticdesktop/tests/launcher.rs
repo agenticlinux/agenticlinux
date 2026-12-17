@@ -81,7 +81,7 @@ impl Rig {
         .env(STATE_DIR_ENV, self.state_dir())
         .env("HOME", &self.dir)
         .env("AGENTICDESKTOP_VMMBOX", self.dir.join("vmmbox"))
-        .env_remove("AGENTICDESKTOP_IMAGE");
+        .env("AGENTICDESKTOP_IMAGE", "agenticlinux");
         cmd
     }
 }

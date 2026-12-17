@@ -73,6 +73,9 @@ fn discard(path: &std::path::Path) {
     }
 }
 
+/// Between looks for a request: how late a `stop` or `restart` is taken. A look is two failed renames.
+const WATCH_EVERY: Duration = Duration::from_millis(40);
+
 /// Polls for requests until the engine is done, dropping any an earlier instance left.
 pub fn watch(files: StateFiles, handle: Handle) -> io::Result<()> {
     if files.check().is_ok() {
@@ -90,7 +93,7 @@ pub fn watch(files: StateFiles, handle: Handle) -> io::Result<()> {
                     Some(Request::Restart) => handle.restart(),
                     None => {}
                 }
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::sleep(WATCH_EVERY);
             }
         })
         .map(drop)

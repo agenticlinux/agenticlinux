@@ -10,6 +10,7 @@ use crate::model::{OpenShellStatus, PodmanStatus, Progress, Snapshot, State, VmI
 use crate::ping;
 use crate::poweroff;
 use crate::ssh::{Endpoint, Forward};
+use crate::timeline::{Kind, Timeline};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,6 +94,10 @@ struct Inner {
     stopped: AtomicBool,
     done: AtomicBool,
     forwarders: Mutex<Option<Forwarders>>,
+    /// The phases of the cycle under way, for what the forwarders' threads see.
+    timeline: Mutex<Option<Timeline>>,
+    /// A podman socket is forwarded to the host, so both ends count for `forwarders_ready`.
+    podman_link: AtomicBool,
 }
 
 impl Inner {
@@ -130,6 +135,28 @@ impl Inner {
     fn set_progress(&self, progress: Option<Progress>) {
         self.update(|s| s.progress = progress);
     }
+
+    /// A forwarder's link changed: records it, and marks the first ssh connection and both ends bound.
+    /// The marks are made before the new link state can be read, so whatever acts on a link being up
+    /// (the probes through the forwards, and so Ready) finds its marks in the timeline.
+    fn link_changed(&self, f: impl FnOnce(&mut Snapshot)) {
+        self.update(|s| {
+            f(s);
+            self.mark_links(s);
+        });
+    }
+
+    fn mark_links(&self, s: &Snapshot) {
+        let (podman, gateway) = (s.podman.socket_up, s.openshell.forward_up);
+        if let Some(tl) = self.timeline.lock().unwrap().as_ref() {
+            if podman || gateway {
+                tl.mark("ssh_ok");
+            }
+            if gateway && (podman || !self.podman_link.load(Ordering::SeqCst)) {
+                tl.mark("forwarders_ready");
+            }
+        }
+    }
 }
 
 /// What the front-ends and the control thread hold.
@@ -166,6 +193,12 @@ impl Handle {
 }
 
 pub struct Engine {
+    /// The settings for the VM that exists: its own image, unless one was named (see `Config::for_vm`).
+    eff: RefCell<Config>,
+    /// When the start under way began: a restart's request, else the cycle's own beginning.
+    origin: Cell<Option<Instant>>,
+    /// The guest is the desktop image: its gateway is started by `provision.sh`, so its forward needs no more guest scripts.
+    fast: Cell<bool>,
     inner: Arc<Inner>,
     rx: Receiver<Command>,
     discover: Discover,
@@ -176,6 +209,8 @@ pub struct Engine {
     gateway_problem: RefCell<String>,
     /// The VM was powered off by this engine and not booted since, so Quit has nothing to stop.
     known_off: Cell<bool>,
+    /// A restart's power off took this long (until the VM was off), for the start that follows it.
+    restart_took: Cell<Option<Duration>>,
 }
 
 impl Engine {
@@ -200,9 +235,15 @@ impl Engine {
             stopped: AtomicBool::new(false),
             done: AtomicBool::new(false),
             forwarders: Mutex::new(None),
+            timeline: Mutex::new(None),
+            podman_link: AtomicBool::new(false),
         });
+        let eff = RefCell::new(inner.cfg.clone());
         (
             Engine {
+                eff,
+                origin: Cell::new(None),
+                fast: Cell::new(false),
                 inner: inner.clone(),
                 rx,
                 discover,
@@ -210,6 +251,7 @@ impl Engine {
                 restart_openshell: Cell::new(false),
                 gateway_problem: RefCell::new(String::new()),
                 known_off: Cell::new(false),
+                restart_took: Cell::new(None),
             },
             Handle(inner),
         )
@@ -334,17 +376,21 @@ impl Engine {
         self.poll()?;
         self.known_off.set(false);
         let inner = &self.inner;
+        let eff = self.eff.borrow().clone();
+        // The desktop image is pulled once: a VM made from one that is there is only Starting.
+        let pulling =
+            !existed && (!eff.fast() || inner.driver.has_image(&eff.full_image()) != Some(true));
         inner.set_state(
-            if existed {
-                State::Starting
-            } else {
+            if pulling {
                 State::Pulling
+            } else {
+                State::Starting
             },
             "",
         );
-        let _download = (!existed).then(|| {
+        let _download = pulling.then(|| {
             let inner = inner.clone();
-            crate::pull::watch(&inner.cfg.full_image(), move |p| {
+            crate::pull::watch(&eff.full_image(), move |p| {
                 inner.update(|s| {
                     if s.state == State::Pulling {
                         s.progress = Some(p);
@@ -359,27 +405,29 @@ impl Engine {
                 || line.starts_with("Waiting for");
             let snap_state = inner.snap.lock().unwrap().state.clone();
             if starting && snap_state != State::Starting {
+                if snap_state == State::Pulling
+                    && let Some(tl) = inner.timeline.lock().unwrap().as_ref()
+                {
+                    tl.mark("pulled");
+                }
                 inner.set_state(State::Starting, "");
             } else if snap_state == State::Pulling {
                 inner.update(|s| s.detail = crate::model::one_line(line));
             }
         };
-        self.drv(
-            inner
-                .driver
-                .boot(&inner.cfg.image, &inner.cancel, &mut progress),
-        )?;
+        self.drv(inner.driver.boot(&eff.image, &inner.cancel, &mut progress))?;
         self.running_vm()
     }
 
     /// Runs a script in the guest, retrying while ssh cannot connect (fresh boot).
     fn guest(&self, script: &str) -> Step<Output> {
         let cfg = &self.inner.cfg;
+        let image = self.eff.borrow().image.clone();
         let mut attempt = 0;
         loop {
             self.poll()?;
             let out = self.drv(self.inner.driver.exec(
-                &cfg.image,
+                &image,
                 &["bash", "-c", script],
                 &self.inner.cancel,
             ))?;
@@ -475,10 +523,48 @@ impl Engine {
     /// One pass from vmmbox's state to Ready, then watching. Only returns an interruption.
     fn cycle(&self) -> Step<()> {
         let inner = &self.inner;
+        let origin = self.origin.take().unwrap_or_else(Instant::now);
         self.known_off.set(false);
         inner.update(forget_podman_health);
         inner.set_state(State::Checking, "");
-        let mut vm = match self.find_vm()? {
+        let found = self.find_vm()?;
+        let cfg = inner.cfg.for_vm(found.as_ref());
+        if cfg.image != inner.cfg.image {
+            info!(
+                "the VM was made from {}: it keeps that image (AGENTICDESKTOP_IMAGE names another)",
+                cfg.image
+            );
+        }
+        let fast = cfg.fast();
+        *self.eff.borrow_mut() = cfg;
+        self.fast.set(fast);
+        let kind = match &found {
+            _ if !fast => Kind::Legacy,
+            Some(vm) if vm.is_running() => Kind::Adopted,
+            Some(_) => Kind::Warm,
+            None => Kind::Cold,
+        };
+        let tl = Timeline::new(origin, kind);
+        *inner.timeline.lock().unwrap() = Some(tl.clone());
+        // Forwards kept up from an earlier cycle raise no change to mark.
+        inner.mark_links(&inner.snap.lock().unwrap());
+        if let Some(took) = self.restart_took.take() {
+            tl.mark_at("power_off", took);
+        }
+        tl.mark("vm_found");
+        let step = if fast {
+            self.cycle_fast(&tl, found)
+        } else {
+            self.cycle_legacy(&tl, found)
+        };
+        *inner.timeline.lock().unwrap() = None;
+        step
+    }
+
+    /// The old image: stages the full OS, restarts into it, then provisions the guest over ssh.
+    fn cycle_legacy(&self, tl: &Timeline, found: Option<VmInfo>) -> Step<()> {
+        let inner = &self.inner;
+        let mut vm = match found {
             Some(vm) if vm.is_running() => {
                 info!(
                     "adopting the running VM (pid {:?}, ssh port {:?})",
@@ -488,6 +574,7 @@ impl Engine {
             }
             other => self.boot_vm(other.is_some())?,
         };
+        tl.mark("vm_up");
         inner.update(|s| s.vm = Some(vm.clone()));
 
         let mut reboots = 0;
@@ -517,10 +604,254 @@ impl Engine {
         self.still_booted(&vm)?;
         // Ready needs the guest's podman and the gateway (which needs podman) to answer.
         self.await_podman(&vm)?;
+        tl.mark("podman_answers");
         self.require_gateway()?;
+        tl.mark("gateway_answers");
         self.still_booted(&vm)?;
-        inner.set_state(State::Ready, "");
+        self.set_ready(tl);
         self.monitor(&vm)
+    }
+
+    /// The desktop image: the host's forwards and one run of the image's `provision.sh` over ssh, then asking
+    /// both podman and the gateway until they answer. No staging, no reboot.
+    fn cycle_fast(&self, tl: &Timeline, found: Option<VmInfo>) -> Step<()> {
+        let inner = &self.inner;
+        let vm = match found {
+            Some(vm) if vm.is_running() => {
+                info!(
+                    "adopting the running VM (pid {:?}, ssh port {:?})",
+                    vm.pid, vm.ssh_port
+                );
+                vm
+            }
+            other => self.boot_vm(other.is_some())?,
+        };
+        tl.mark("vm_up");
+        inner.update(|s| s.vm = Some(vm.clone()));
+        // A start of a VM that is already provisioned stays in its state (Starting) until Ready: Configuring is for
+        // what `provision.sh` reports it changed (a created VM, a new user).
+        // The forwards bind on the host whatever the guest runs yet, so they come up beside the provisioning.
+        self.integrate(&vm)?;
+        let done = self.provision(&vm)?;
+        if done.isolation_changed || done.next_boot_changed {
+            inner.set_state(State::Configuring, "");
+        }
+        tl.mark("provisioned");
+        self.still_booted(&vm)?;
+        self.await_answers(&vm, tl)?;
+        self.still_booted(&vm)?;
+        self.set_ready(tl);
+        self.monitor(&vm)
+    }
+
+    /// Runs the image's `provision.sh` for the host account, in one ssh login that also waits for the guest
+    /// to accept it. It starts podman's socket and the gateway without waiting for them.
+    fn provision(&self, vm: &VmInfo) -> Step<guest::Provisioned> {
+        let account = guest::Account {
+            user: vm.user.clone(),
+            uid: vm.uid,
+            gid: vm.gid,
+            home: if vm.home_shared && !vm.host_home.is_empty() {
+                vm.host_home.clone()
+            } else {
+                vm.guest_home.clone()
+            },
+        };
+        let out = self.guest(&guest::provision_script(&account))?;
+        if out.code == 127 {
+            return Err(Interrupt::Failed(format!(
+                "the VM's image has no {}: it was made from an older desktop image; remove the VM with `vmmbox rm {}` and start again to get the current one",
+                guest::PROVISION_PATH,
+                self.inner.cfg.vm_name()
+            )));
+        }
+        if !out.ok() {
+            return Err(Interrupt::Failed(format!(
+                "could not provision the VM for {}: {}",
+                account.user,
+                out.reason()
+            )));
+        }
+        let Some(done) = guest::parse_provision(&out.stdout) else {
+            return Err(Interrupt::Failed(format!(
+                "{} did not report what it did: {}",
+                guest::PROVISION_PATH,
+                crate::model::one_line(&out.stdout)
+            )));
+        };
+        info!(
+            "provisioned the VM for {}: guest data in {} ({}{})",
+            account.user,
+            done.state,
+            if done.isolation_changed {
+                "configured now"
+            } else {
+                "already configured"
+            },
+            if done.next_boot_changed {
+                ", boot settings apply from the next guest boot"
+            } else {
+                ""
+            }
+        );
+        Ok(done)
+    }
+
+    /// Publishes Ready with the phases of this start.
+    fn set_ready(&self, tl: &Timeline) {
+        tl.mark("ready");
+        let timing = tl.snapshot();
+        info!("state: {}", State::Ready.label());
+        info!("timing: {}", crate::timeline::summary(&timing));
+        self.inner.update(|s| {
+            s.state = State::Ready;
+            s.detail.clear();
+            s.progress = None;
+            s.timing = Some(timing);
+        });
+    }
+
+    /// How podman and the gateway are asked: through what the host forwards, else inside the guest.
+    fn probe_plan(&self) -> (Option<PathBuf>, Option<u16>) {
+        let forwarded = self.inner.forwarders.lock().unwrap().is_some();
+        let socket = self.inner.snap.lock().unwrap().podman.socket.clone();
+        let sock = socket
+            .filter(|_| cfg!(unix) && forwarded)
+            .map(PathBuf::from);
+        (sock, forwarded.then_some(self.inner.cfg.openshell_port))
+    }
+
+    /// Asks podman and the gateway at once, at a tight interval, until both answer; Ready may follow within
+    /// one interval of the second answer. A timeout is an Error naming podman first, the gateway's cause.
+    fn await_answers(&self, vm: &VmInfo, tl: &Timeline) -> Step<()> {
+        let inner = &self.inner;
+        let t = &inner.cfg.timing;
+        let (sock, port) = self.probe_plan();
+        let image = self.eff.borrow().image.clone();
+        let deadline = Instant::now() + t.podman_wait;
+        // Cancels the probes, and the guest commands they run, however this attempt ends.
+        let stop = CancelOnDrop(inner.cancel.child_until(deadline));
+        let (tx, rx) = channel::<(Which, Result<(), String>)>();
+        let worker = |which: Which, way: Way| {
+            let (inner, tl, stop, tx, image) = (
+                inner.clone(),
+                tl.clone(),
+                stop.0.clone(),
+                tx.clone(),
+                image.clone(),
+            );
+            let interval = t.probe_interval;
+            std::thread::Builder::new()
+                .name(format!("probe-{which:?}"))
+                .spawn(move || {
+                    let res = probe_until(&inner, &way, &image, interval, deadline, &stop);
+                    if res.is_ok() {
+                        tl.mark(match which {
+                            Which::Podman => "podman_answers",
+                            Which::Gateway => "gateway_answers",
+                        });
+                    }
+                    let _ = tx.send((which, res));
+                })
+        };
+        let podman_way = match &sock {
+            Some(sock) => Way::Socket(sock.clone()),
+            None => Way::Guest(guest::ping_script()),
+        };
+        let gateway_way = match port {
+            Some(port) => Way::Port(port),
+            None => Way::Guest(guest::gateway_script()),
+        };
+        let spawned = [(Which::Podman, podman_way), (Which::Gateway, gateway_way)]
+            .map(|(which, way)| worker(which, way));
+        drop(tx);
+        if spawned.iter().any(Result::is_err) {
+            return Err(Interrupt::Failed("could not start a thread".into()));
+        }
+
+        let began = Instant::now();
+        let mut last_check = Instant::now();
+        let mut waiting = false;
+        let (mut podman, mut gateway) = (None, None);
+        while podman.is_none() || gateway.is_none() {
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok((Which::Podman, res)) => {
+                    match &res {
+                        Ok(()) => info!("podman answers"),
+                        Err(why) => info!("podman does not answer: {why}"),
+                    }
+                    self.set_podman_health(res.is_ok(), res.as_ref().err().map_or("", |e| e));
+                    podman = Some(res);
+                }
+                Ok((Which::Gateway, res)) => {
+                    match &res {
+                        Ok(()) => info!("the gateway answers"),
+                        Err(why) => info!("the gateway does not answer: {why}"),
+                    }
+                    inner.update(|s| {
+                        s.openshell.gateway = res.is_ok();
+                        s.openshell.note = res.as_ref().err().cloned().unwrap_or_default();
+                    });
+                    gateway = Some(res);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.poll()?;
+                    if !waiting && began.elapsed() > Duration::from_secs(2) {
+                        waiting = true;
+                        let state = inner.snap.lock().unwrap().state.clone();
+                        inner.set_state(state, "waiting for podman and the gateway");
+                    }
+                    if last_check.elapsed() >= Duration::from_millis(500) {
+                        last_check = Instant::now();
+                        self.still_booted(vm)?;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        match (podman, gateway) {
+            (Some(Ok(())), Some(Ok(()))) => {
+                // A forward that dropped after its answer proves nothing: ask again once it is back.
+                let (socket_up, forward_up) = {
+                    let s = inner.snap.lock().unwrap();
+                    (s.podman.socket_up, s.openshell.forward_up)
+                };
+                let again = [
+                    sock.clone().filter(|_| !socket_up).map(Way::Socket),
+                    port.filter(|_| !forward_up).map(Way::Port),
+                ];
+                for way in again.iter().flatten() {
+                    probe_until(inner, way, &image, t.probe_interval, deadline, &stop.0).map_err(
+                        |why| {
+                            Interrupt::Failed(format!(
+                                "a forward went down after it answered: {why}"
+                            ))
+                        },
+                    )?;
+                }
+                Ok(())
+            }
+            (Some(Err(why)), _) => {
+                // The guest's own ask says which side is broken.
+                let why = match (&sock, self.ping_guest()?) {
+                    (Some(sock), Ok(())) => format!(
+                        "podman answers in the VM but not through the forwarded socket {}: {why}",
+                        sock.display()
+                    ),
+                    (_, Err(guest)) if sock.is_some() => guest,
+                    _ => why,
+                };
+                Err(Interrupt::Failed(
+                    self.podman_trouble(Some(t.podman_wait), &why)?,
+                ))
+            }
+            (_, Some(Err(why))) => Err(Interrupt::Failed(format!(
+                "the OpenShell gateway in the VM is not answering: {why}"
+            ))),
+            _ => Err(Interrupt::Failed(
+                "the probes ended without an answer".into(),
+            )),
+        }
     }
 
     /// `Gone` unless `vm` is still the running boot; a vmmbox that cannot be asked briefly is not the VM going away.
@@ -597,7 +928,8 @@ impl Engine {
 
     fn set_targets(&self, vm: Option<&VmInfo>) {
         let target = vm.and_then(VmInfo::target);
-        let gateway = self.inner.snap.lock().unwrap().openshell.gateway;
+        // The desktop guest's provisioning has started the gateway: forward at once, the probe finds when it answers.
+        let gateway = self.fast.get() || self.inner.snap.lock().unwrap().openshell.gateway;
         if let Some(f) = self.inner.forwarders.lock().unwrap().as_ref() {
             if let Some(p) = &f.podman {
                 p.set_target(target.clone());
@@ -621,9 +953,11 @@ impl Engine {
             healthy_after: Duration::from_secs(20),
             backoff: cfg.timing.forward_backoff,
             backoff_max: cfg.timing.forward_backoff_max,
+            connect_poll: cfg.timing.connect_poll,
         };
         let log = Some(cfg.files.log());
         let podman = Self::socket(cfg).map(|sock| {
+            self.inner.podman_link.store(true, Ordering::SeqCst);
             let weak: Weak<Inner> = Arc::downgrade(&self.inner);
             let local = sock.to_string_lossy().into_owned();
             Forwarder::spawn(
@@ -637,7 +971,7 @@ impl Engine {
                 log.clone(),
                 move |state| {
                     if let Some(inner) = weak.upgrade() {
-                        inner.update(|s| s.podman.socket_up = state == LinkState::Up);
+                        inner.link_changed(|s| s.podman.socket_up = state == LinkState::Up);
                     }
                 },
             )
@@ -657,7 +991,7 @@ impl Engine {
             log,
             move |state| {
                 if let Some(inner) = weak.upgrade() {
-                    inner.update(|s| s.openshell.forward_up = state == LinkState::Up);
+                    inner.link_changed(|s| s.openshell.forward_up = state == LinkState::Up);
                 }
             },
         );
@@ -927,6 +1261,7 @@ impl Engine {
     fn restart_vm(&self) -> Step<()> {
         let inner = &self.inner;
         self.poll_quit()?;
+        let began = Instant::now();
         // One change: `agenticdesktop restart` must not see the count rise before the state leaves Ready.
         info!("state: {} (restarting the VM)", State::Starting.label());
         inner.update(|s| {
@@ -936,13 +1271,18 @@ impl Engine {
         });
         self.set_targets(None);
         inner.update(forget_podman_health);
-        self.stop_and_wait()
+        self.stop_and_wait()?;
+        // The start that follows counts from the request.
+        self.origin.set(Some(began));
+        self.restart_took.set(Some(began.elapsed()));
+        Ok(())
     }
 
     /// Powers the VM off within the budget of `poweroff.rs`, logs it and keeps the record for `status`.
     fn stop_vm(&self, start: Instant) -> poweroff::Stopped {
         let inner = &self.inner;
-        let (stopped, last) = poweroff::power_off_recorded(&inner.driver, &inner.cfg, start);
+        let cfg = self.eff.borrow().clone();
+        let (stopped, last) = poweroff::power_off_recorded(&inner.driver, &cfg, start);
         info!("{}", stopped.message(&inner.cfg.timing.stop));
         inner.update(|s| s.last_stop = Some(last));
         stopped
@@ -1019,6 +1359,81 @@ impl Engine {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Which {
+    Podman,
+    Gateway,
+}
+
+struct CancelOnDrop(Cancel);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// How one thing is asked.
+enum Way {
+    /// `GET /_ping` on the forwarded unix socket, once its forwarder is bound.
+    Socket(PathBuf),
+    /// A ClientHello to the forwarded TCP port, once its forwarder is bound.
+    Port(u16),
+    /// A script in the guest, for a host with nothing forwarded.
+    Guest(String),
+}
+
+/// Asks until it answers, `stop` is set or `deadline` passes; `Err` is the last reason.
+fn probe_until(
+    inner: &Inner,
+    way: &Way,
+    image: &str,
+    interval: Duration,
+    deadline: Instant,
+    stop: &Cancel,
+) -> Result<(), String> {
+    loop {
+        let asked = match way {
+            Way::Socket(sock) => {
+                // A stale socket file is not the forward: only the forwarder's own bind counts.
+                if inner.snap.lock().unwrap().podman.socket_up {
+                    ping::ping_unix(sock, PING_TIMEOUT)
+                } else {
+                    Err("the podman socket's forward is not up yet".into())
+                }
+            }
+            Way::Port(port) => {
+                // Another program may hold the port: only the forwarder's own bind counts.
+                if inner.snap.lock().unwrap().openshell.forward_up {
+                    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], *port));
+                    ping::probe_tls(addr, PING_TIMEOUT)
+                } else {
+                    Err("the gateway's forward is not up yet".into())
+                }
+            }
+            Way::Guest(script) => match inner.driver.exec(image, &["bash", "-c", script], stop) {
+                Ok(out) if out.ok() => Ok(()),
+                Ok(out) => Err(out.reason()),
+                Err(e) => Err(e.to_string()),
+            },
+        };
+        let why = match asked {
+            Ok(()) => return Ok(()),
+            Err(why) => why,
+        };
+        let now = Instant::now();
+        if stop.is_cancelled() || inner.quitting.load(Ordering::SeqCst) || now >= deadline {
+            return Err(why);
+        }
+        let pause = match way {
+            // A vmmbox run is a whole ssh login: no point asking faster than that.
+            Way::Guest(_) => interval.max(Duration::from_millis(100)),
+            _ => interval,
+        };
+        std::thread::sleep(pause.min(deadline - now));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1087,10 +1502,25 @@ mod tests {
     }
 
     fn rig(fake: Fake, tools: Tools) -> Rig {
+        rig_with(fake, tools, |_| {})
+    }
+
+    /// A rig on the desktop image, which is pulled already.
+    fn desktop_rig(fake: &Fake, tune: impl FnOnce(&mut Config)) -> Rig {
+        fake.0.lock().unwrap().image_present = true;
+        rig_with(fake.clone(), Tools::default(), |c| {
+            c.image = "agenticlinux:desktop".into();
+            tune(c);
+        })
+    }
+
+    fn rig_with(fake: Fake, tools: Tools, tune: impl FnOnce(&mut Config)) -> Rig {
         let dir = scratch("engine");
         let rec = Arc::new(Recorder::default());
+        let mut cfg = Config::test(&dir);
+        tune(&mut cfg);
         let (engine, handle) = Engine::new(
-            Config::test(&dir),
+            cfg,
             Arc::new(fake.clone()),
             Box::new(move || tools.clone()),
             vec![rec.clone()],
@@ -2250,6 +2680,415 @@ mod tests {
         assert_eq!(pings(&fake), 1, "no busy loop: one ask, then the interval");
         handle.quit();
         thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How many times `provision.sh` was run in the guest.
+    fn provisions(fake: &Fake) -> usize {
+        fake.0
+            .lock()
+            .unwrap()
+            .exec_scripts
+            .iter()
+            .filter(|s| s.contains(crate::guest::PROVISION_MARK))
+            .count()
+    }
+
+    fn ran(fake: &Fake, mark: &str) -> bool {
+        fake.0
+            .lock()
+            .unwrap()
+            .exec_scripts
+            .iter()
+            .any(|s| s.contains(mark))
+    }
+
+    #[test]
+    fn the_desktop_image_provisions_once_and_goes_to_ready_with_no_staging_or_reboot() {
+        let fake = Fake::new();
+        let mut r = desktop_rig(&fake, |_| {});
+        r.wait_state("ready");
+        assert_eq!(
+            r.rec.seen(),
+            ["starting", "configuring", "ready"],
+            "no pulling (the image is there) and no staging"
+        );
+        assert_eq!(fake.count("boot"), 1, "{:?}", fake.calls());
+        assert_eq!(fake.count("stop"), 0, "no reboot into a staged OS");
+        for mark in [
+            crate::guest::PROBE_MARK,
+            crate::guest::ISOLATE_MARK,
+            crate::guest::PODMAN_MARK,
+            crate::guest::OPENSHELL_MARK,
+            crate::guest::KICK_MARK,
+        ] {
+            assert!(!ran(&fake, mark), "{mark} ran: provision.sh does that");
+        }
+        assert_eq!(
+            provisions(&fake),
+            1,
+            "{:?}",
+            fake.0.lock().unwrap().exec_scripts
+        );
+        let snap = r.handle.snapshot();
+        assert_eq!(snap.podman.answering, Some(true));
+        assert!(snap.openshell.gateway);
+        let t = snap.timing.unwrap();
+        assert_eq!(t.kind, "cold");
+        let (found, up, provisioned, ready) = (
+            t.vm_found_ms.unwrap(),
+            t.vm_up_ms.unwrap(),
+            t.provisioned_ms.unwrap(),
+            t.ready_ms.unwrap(),
+        );
+        assert!(
+            found <= up && up <= provisioned && provisioned <= ready,
+            "{t:?}"
+        );
+        assert!(t.podman_answers_ms.unwrap() <= ready);
+        assert!(t.gateway_answers_ms.unwrap() <= ready);
+        r.quit();
+    }
+
+    #[test]
+    fn provision_sh_is_run_for_the_host_account_as_root() {
+        let fake = Fake::new();
+        let mut r = desktop_rig(&fake, |_| {});
+        r.wait_state("ready");
+        let script = fake
+            .0
+            .lock()
+            .unwrap()
+            .exec_scripts
+            .iter()
+            .find(|s| s.contains(crate::guest::PROVISION_MARK))
+            .cloned()
+            .unwrap();
+        assert!(
+            script.contains(
+                "exec sudo -n env VMMBOX_USER='eric' VMMBOX_UID=1000 VMMBOX_GID=1000 VMMBOX_HOME='/Users/eric' \"$p\""
+            ),
+            "{script}"
+        );
+        assert!(
+            script.contains("p=/usr/lib/agenticdesktop/provision.sh"),
+            "{script}"
+        );
+        r.quit();
+    }
+
+    #[test]
+    fn an_adopted_desktop_vm_is_provisioned_again_and_a_restart_provisions_the_new_boot() {
+        let fake = Fake::running_cloud();
+        fake.0.lock().unwrap().image = "agenticlinux:desktop".into();
+        let mut r = desktop_rig(&fake, |_| {});
+        r.wait_state("ready");
+        assert_eq!(fake.count("boot"), 0, "{:?}", fake.calls());
+        assert_eq!(provisions(&fake), 1);
+        r.handle.restart();
+        let end = Instant::now() + Duration::from_secs(20);
+        while r.handle.snapshot().restarts == 0 || r.handle.snapshot().state != State::Ready {
+            assert!(Instant::now() < end, "never ready again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(provisions(&fake), 2);
+        r.quit();
+    }
+
+    #[test]
+    fn configuring_is_published_on_the_first_start_and_not_on_a_start_of_a_provisioned_vm() {
+        let fake = Fake::new();
+        let mut r = desktop_rig(&fake, |_| {});
+        r.wait_state("ready");
+        assert_eq!(r.rec.seen(), ["starting", "configuring", "ready"]);
+        let before = r.rec.log.lock().unwrap().len();
+        r.handle.restart();
+        let end = Instant::now() + Duration::from_secs(20);
+        while r.handle.snapshot().restarts == 0 || r.handle.snapshot().state != State::Ready {
+            assert!(Instant::now() < end, "never ready again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(provisions(&fake), 2);
+        let after: Vec<String> = r.rec.log.lock().unwrap()[before..]
+            .iter()
+            .map(|(state, _, _)| state.clone())
+            .collect();
+        assert!(after.contains(&"starting".to_string()), "{after:?}");
+        assert!(
+            !after.contains(&"configuring".to_string()),
+            "a start that changed nothing says so: {after:?}"
+        );
+        assert_eq!(after.last().map(String::as_str), Some("ready"));
+        r.quit();
+    }
+
+    #[test]
+    fn a_desktop_image_without_provision_sh_is_an_error_that_names_it() {
+        let fake = Fake::new();
+        fake.0.lock().unwrap().provision_missing = true;
+        let mut r = desktop_rig(&fake, |_| {});
+        let why = r.wait_error();
+        assert!(
+            why.contains("/usr/lib/agenticdesktop/provision.sh") && why.contains("vmmbox rm"),
+            "{why}"
+        );
+        // Nothing is asked of a guest that was not provisioned.
+        assert!(!ran(&fake, crate::guest::PING_MARK));
+        assert!(!ran(&fake, crate::guest::GATEWAY_MARK));
+        assert!(!r.rec.seen().contains(&"ready".to_string()));
+        fake.0.lock().unwrap().provision_missing = false;
+        r.handle.restart();
+        r.wait_state("ready");
+        r.quit();
+    }
+
+    #[test]
+    fn a_provisioning_that_fails_is_an_error_with_its_reason() {
+        let fake = Fake::new();
+        fake.0.lock().unwrap().fail_provision = Some("sudo: a password is required".into());
+        let mut r = desktop_rig(&fake, |_| {});
+        let why = r.wait_error();
+        assert!(
+            why.contains("could not provision the VM for eric")
+                && why.contains("a password is required"),
+            "{why}"
+        );
+        assert!(!ran(&fake, crate::guest::PING_MARK));
+        assert!(!r.rec.seen().contains(&"ready".to_string()));
+        fake.0.lock().unwrap().fail_provision = None;
+        r.handle.restart();
+        r.wait_state("ready");
+        r.quit();
+    }
+
+    #[test]
+    fn a_provision_sh_that_prints_no_status_is_an_error() {
+        let fake = Fake::new();
+        fake.0.lock().unwrap().provision_says = Some("hello\n".into());
+        let mut r = desktop_rig(&fake, |_| {});
+        let why = r.wait_error();
+        assert!(why.contains("did not report what it did"), "{why}");
+        assert!(why.contains("hello"), "{why}");
+        r.quit();
+    }
+
+    #[test]
+    fn a_missing_image_is_pulled_first_and_a_present_one_is_not() {
+        let fake = Fake::new();
+        let r = rig_with(fake.clone(), Tools::default(), |c| {
+            c.image = "agenticlinux:desktop".into();
+        });
+        r.wait_state("ready");
+        let seen = r.rec.seen();
+        assert!(
+            seen.iter().position(|s| s == "pulling").unwrap()
+                < seen.iter().position(|s| s == "starting").unwrap(),
+            "{seen:?}"
+        );
+        assert!(r.handle.snapshot().timing.unwrap().pulled_ms.is_some());
+        let fake = Fake::new();
+        let r = desktop_rig(&fake, |_| {});
+        r.wait_state("ready");
+        assert!(!r.rec.seen().contains(&"pulling".to_string()));
+        assert_eq!(r.handle.snapshot().timing.unwrap().pulled_ms, None);
+    }
+
+    #[test]
+    fn a_stopped_desktop_vm_is_a_warm_start_and_a_running_one_is_adopted() {
+        let fake = Fake::new();
+        {
+            let mut s = fake.0.lock().unwrap();
+            s.exists = true;
+            s.image = "agenticlinux:desktop".into();
+        }
+        let mut r = desktop_rig(&fake, |_| {});
+        r.wait_state("ready");
+        assert_eq!(r.handle.snapshot().timing.unwrap().kind, "warm");
+        assert_eq!(r.rec.seen(), ["starting", "configuring", "ready"]);
+        r.quit();
+
+        let fake = Fake::running_cloud();
+        fake.0.lock().unwrap().image = "agenticlinux:desktop".into();
+        let mut r = desktop_rig(&fake, |_| {});
+        r.wait_state("ready");
+        let t = r.handle.snapshot().timing.unwrap();
+        assert_eq!(t.kind, "adopted");
+        assert_eq!(fake.count("boot"), 0, "{:?}", fake.calls());
+        let seen = r.rec.seen();
+        assert!(
+            !seen.contains(&"starting".to_string()) && !seen.contains(&"pulling".to_string()),
+            "{seen:?}"
+        );
+        assert_eq!(seen[seen.len() - 2..], ["configuring", "ready"]);
+        r.quit();
+    }
+
+    #[test]
+    fn a_vm_of_the_old_image_keeps_the_old_path_unless_an_image_was_named() {
+        let fake = Fake::running_cloud();
+        {
+            let mut s = fake.0.lock().unwrap();
+            s.staging_polls = 1;
+        }
+        let mut r = rig_with(fake.clone(), Tools::default(), |c| {
+            c.image = crate::config::DEFAULT_IMAGE.into();
+            c.explicit = false;
+        });
+        r.wait_state("ready");
+        let seen = r.rec.seen();
+        assert!(seen.contains(&"staging".to_string()), "{seen:?}");
+        assert!(ran(&fake, crate::guest::PROBE_MARK));
+        assert!(ran(&fake, crate::guest::ISOLATE_MARK));
+        assert_eq!(provisions(&fake), 0, "the old image has no provision.sh");
+        let t = r.handle.snapshot().timing.unwrap();
+        assert_eq!(t.kind, "legacy");
+        assert_eq!(t.provisioned_ms, None);
+        assert!(t.ready_ms.unwrap() >= t.podman_answers_ms.unwrap());
+        r.quit();
+        // The VM was asked for by the image it was made from.
+        assert!(
+            fake.calls()
+                .iter()
+                .any(|c| c.contains("exec agenticlinux:base")),
+            "{:?}",
+            fake.calls()
+        );
+    }
+
+    #[test]
+    fn a_restart_counts_its_power_off_and_the_start_runs_from_the_request() {
+        let fake = Fake::new();
+        let mut r = desktop_rig(&fake, |_| {});
+        r.wait_state("ready");
+        fake.0.lock().unwrap().stop_takes = Some(Duration::from_millis(150));
+        r.handle.restart();
+        let end = Instant::now() + Duration::from_secs(20);
+        while r.handle.snapshot().restarts == 0 || r.handle.snapshot().state != State::Ready {
+            assert!(Instant::now() < end, "never ready again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t = r.handle.snapshot().timing.unwrap();
+        assert!(t.power_off_ms.unwrap() >= 150, "{t:?}");
+        assert!(t.vm_found_ms.unwrap() >= t.power_off_ms.unwrap(), "{t:?}");
+        assert_eq!(t.kind, "warm");
+        r.quit();
+    }
+
+    #[test]
+    fn podman_that_never_answers_is_an_error_on_the_desktop_image_too() {
+        let fake = Fake::new();
+        {
+            let mut s = fake.0.lock().unwrap();
+            s.podman_down = true;
+            s.podman_journal = "podman.service: Failed\n".into();
+        }
+        let mut r = desktop_rig(&fake, |_| {});
+        let why = r.wait_error();
+        assert!(why.contains("podman is not answering"), "{why}");
+        assert!(why.contains("Failed"), "{why}");
+        assert!(!r.rec.seen().contains(&"ready".to_string()));
+        fake.0.lock().unwrap().podman_down = false;
+        r.handle.restart();
+        r.wait_state("ready");
+        r.quit();
+    }
+
+    #[test]
+    fn a_gateway_that_never_answers_is_an_error_on_the_desktop_image() {
+        let fake = Fake::new();
+        fake.0.lock().unwrap().gateway_down = true;
+        let mut r = desktop_rig(&fake, |_| {});
+        let why = r.wait_error();
+        assert!(
+            why.contains("OpenShell gateway") && why.contains("does not listen"),
+            "{why}"
+        );
+        assert!(!r.rec.seen().contains(&"ready".to_string()));
+        fake.0.lock().unwrap().gateway_down = false;
+        r.wait_state("ready");
+        r.quit();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_ssh_both_are_asked_through_the_forwards_and_no_guest_script_runs() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::os::unix::net::UnixListener;
+        let fake = Fake::new();
+        let dir = scratch("host-probes");
+        // What a bound forward looks like from the host: a unix socket answering a ping, a TCP port answering a hello.
+        let sock = dir.join("podman.sock");
+        let ssh = dir.join("ssh");
+        let started = dir.join("started");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&started)
+                .status()
+                .unwrap()
+                .success()
+        );
+        crate::files::write_script(
+            &ssh,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *podman.sock*) echo > \"{}\";; esac\nexec sleep 30\n",
+                started.display()
+            ),
+        );
+        // ssh makes the socket once it has connected, and clears a stale one first: serve after the one
+        // for the socket started. Opening the fifo for reading waits for the script's write, so nothing
+        // here sleeps or polls.
+        {
+            let sock = sock.clone();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let _ = std::io::BufRead::read_line(
+                    &mut std::io::BufReader::new(std::fs::File::open(&started).unwrap()),
+                    &mut line,
+                );
+                let unix = UnixListener::bind(&sock).unwrap();
+                for c in unix.incoming().flatten() {
+                    let mut c = c;
+                    let mut buf = [0u8; 256];
+                    let _ = c.read(&mut buf);
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\n\r\nOK");
+                }
+            });
+        }
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in tcp.incoming().flatten() {
+                let mut c = c;
+                let mut buf = [0u8; 64];
+                let _ = c.read(&mut buf);
+                let _ = c.write_all(&[0x16, 3, 3, 0, 0]);
+            }
+        });
+        let tools = Tools { ssh: Some(ssh) };
+        fake.0.lock().unwrap().image_present = true;
+        let mut r = rig_with(fake.clone(), tools, |c| {
+            c.image = "agenticlinux:desktop".into();
+            c.socket = Some(sock.clone());
+            c.openshell_port = port;
+        });
+        r.wait_state("ready");
+        assert!(
+            !ran(&fake, crate::guest::PING_MARK),
+            "podman was asked through the socket"
+        );
+        assert!(!ran(&fake, crate::guest::GATEWAY_MARK));
+        let snap = r.handle.snapshot();
+        assert!(snap.openshell.gateway && snap.openshell.forward_up);
+        assert!(snap.podman.socket_up);
+        let t = snap.timing.unwrap();
+        assert!(
+            t.ssh_ok_ms.is_some() && t.forwarders_ready_ms.is_some(),
+            "{t:?}"
+        );
+        assert!(t.ssh_ok_ms <= t.forwarders_ready_ms, "{t:?}");
+        assert!(t.forwarders_ready_ms <= t.ready_ms, "{t:?}");
+        r.quit();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

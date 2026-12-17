@@ -1,11 +1,14 @@
 //! Settings from the environment, and the timings the lifecycle runs on.
 
 use crate::files::StateFiles;
+use crate::model::VmInfo;
 use crate::poweroff::StopTiming;
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub const DEFAULT_IMAGE: &str = "agenticlinux";
+pub const DEFAULT_IMAGE: &str = "agenticlinux:desktop";
+/// The variant of the cloud-init desktop image: provisioned by one script, with no staging and no reboot.
+pub const FAST_VARIANT: &str = "desktop";
 /// Where the OpenShell gateway listens in the guest (the packaged default).
 pub const GATEWAY_PORT: u16 = 17670;
 /// The gateway's port on the host: the host may run a gateway of its own on the guest's.
@@ -41,6 +44,10 @@ pub struct Timing {
     pub podman_backoff_max: Duration,
     /// Between asks once Ready (a failed ask is repeated every `monitor`).
     pub podman_probe: Duration,
+    /// Between host-side asks of the forwarded podman socket and of the gateway while waiting for Ready.
+    pub probe_interval: Duration,
+    /// Between looks at whether a forwarder's local end is bound, while it connects.
+    pub connect_poll: Duration,
 }
 
 impl Default for Timing {
@@ -54,13 +61,15 @@ impl Default for Timing {
             ssh_retries: 30,
             ssh_wait: Duration::from_secs(2),
             forward_up: Duration::from_secs(20),
-            forward_backoff: Duration::from_secs(1),
+            forward_backoff: Duration::from_millis(200),
             forward_backoff_max: Duration::from_secs(30),
             stop: StopTiming::default(),
             podman_wait: PODMAN_WAIT,
             podman_backoff: Duration::from_secs(1),
             podman_backoff_max: Duration::from_secs(5),
             podman_probe: Duration::from_secs(30),
+            probe_interval: Duration::from_millis(15),
+            connect_poll: Duration::from_millis(10),
         }
     }
 }
@@ -69,6 +78,8 @@ impl Default for Timing {
 pub struct Config {
     /// What `vmmbox run` takes: `agenticlinux` or `agenticlinux:kde`.
     pub image: String,
+    /// `AGENTICDESKTOP_IMAGE` was set: the VM is not left to follow the image it was made from.
+    pub explicit: bool,
     /// The port the gateway is forwarded to on the host.
     pub openshell_port: u16,
     pub files: StateFiles,
@@ -79,11 +90,12 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Self {
-        let image = std::env::var("AGENTICDESKTOP_IMAGE")
+        let set = std::env::var("AGENTICDESKTOP_IMAGE")
             .ok()
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| DEFAULT_IMAGE.into());
+            .filter(|s| !s.is_empty());
+        let explicit = set.is_some();
+        let image = set.unwrap_or_else(|| DEFAULT_IMAGE.into());
         let openshell_port = std::env::var("AGENTICDESKTOP_OPENSHELL_PORT")
             .ok()
             .and_then(|s| s.trim().parse().ok())
@@ -94,6 +106,7 @@ impl Config {
         }
         Self {
             image,
+            explicit,
             openshell_port,
             files: StateFiles::current(),
             socket: None,
@@ -114,6 +127,31 @@ impl Config {
         }
     }
 
+    /// The variant: what follows the colon (`base` without one).
+    pub fn variant(&self) -> &str {
+        self.image.split_once(':').map_or("base", |(_, v)| v)
+    }
+
+    /// The guest is the desktop image (see [`FAST_VARIANT`]): one `provision.sh` run, then the engine wires the host.
+    pub fn fast(&self) -> bool {
+        self.variant() == FAST_VARIANT
+    }
+
+    /// The settings for the VM that exists: unless the image was named explicitly, the VM keeps
+    /// the image it was made from (an old `agenticlinux:base` VM stays on the old path).
+    pub fn for_vm(&self, vm: Option<&VmInfo>) -> Config {
+        let mut c = self.clone();
+        if let Some(vm) = vm.filter(|v| {
+            !self.explicit
+                && v.name == self.vm_name()
+                && !v.image.is_empty()
+                && v.image != self.full_image()
+        }) {
+            c.image = vm.image.clone();
+        }
+        c
+    }
+
     pub fn openshell_endpoint(&self) -> String {
         format!("https://127.0.0.1:{}", self.openshell_port)
     }
@@ -124,6 +162,7 @@ impl Config {
         let ms = Duration::from_millis;
         Self {
             image: "agenticlinux".into(),
+            explicit: true,
             openshell_port: HOST_GATEWAY_PORT,
             files: StateFiles::new(dir.to_path_buf(), "test"),
             socket: Some(dir.join("podman.sock")),
@@ -151,6 +190,8 @@ impl Config {
                 podman_backoff: ms(10),
                 podman_backoff_max: ms(40),
                 podman_probe: ms(40),
+                probe_interval: ms(3),
+                connect_poll: ms(3),
             },
         }
     }
@@ -169,5 +210,43 @@ mod tests {
         assert_eq!(c.vm_name(), "agenticlinux");
         assert_eq!(c.full_image(), "agenticlinux:kde");
         assert_eq!(c.openshell_endpoint(), "https://127.0.0.1:17671");
+    }
+
+    #[test]
+    fn only_the_desktop_image_takes_the_fast_path() {
+        let mut c = Config::test(std::path::Path::new("/t"));
+        assert!(!c.fast());
+        for (image, fast) in [
+            ("agenticlinux:desktop", true),
+            ("agenticlinux", false),
+            ("agenticlinux:base", false),
+            ("agenticlinux:kde", false),
+        ] {
+            c.image = image.into();
+            assert_eq!(c.fast(), fast, "{image}");
+        }
+        assert_eq!(DEFAULT_IMAGE, "agenticlinux:desktop");
+    }
+
+    fn vm(image: &str) -> VmInfo {
+        VmInfo {
+            name: "agenticlinux".into(),
+            image: image.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_existing_vm_keeps_its_image_unless_one_was_named() {
+        let mut c = Config::test(std::path::Path::new("/t"));
+        c.image = DEFAULT_IMAGE.into();
+        c.explicit = false;
+        let old = c.for_vm(Some(&vm("agenticlinux:base")));
+        assert_eq!(old.image, "agenticlinux:base");
+        assert!(!old.fast(), "an old VM takes the old path");
+        assert_eq!(c.for_vm(Some(&vm("agenticlinux:desktop"))).image, c.image);
+        assert_eq!(c.for_vm(None).image, c.image);
+        c.explicit = true;
+        assert_eq!(c.for_vm(Some(&vm("agenticlinux:base"))).image, c.image);
     }
 }
