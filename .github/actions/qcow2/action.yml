@@ -1,11 +1,9 @@
 name: Cloud-init qcow2
 description: >-
   Build agenticlinux-<name>-<arch>.qcow2 and its sha256 for the job's
-  $IMAGE:$VARIANT-<version> with cloud/build.sh.
+  $IMAGE:$VARIANT with cloud/build.sh. The variant's tag, not
+  <variant>-<version>: a machine on that tag would get no updates.
 inputs:
-  version:
-    description: The image's version
-    required: true
   name:
     description: The file's name; the variant without the default Fedora release, as the ISO's, if empty
     default: ""
@@ -15,7 +13,6 @@ runs:
     - shell: bash
       env:
         NAME: ${{ inputs.name }}
-        VERSION: ${{ inputs.version }}
       run: |
         # As in Build: refresh the lists first, a stale one has 404'd, and
         # from Ubuntu's sources only (a third-party one answered 403)
@@ -33,5 +30,5 @@ runs:
           *) bootc=quay.io/fedora/fedora-bootc:$FEDORA ;;
         esac
         qcow2="agenticlinux-${NAME:-${VARIANT#"fedora$FEDORA-"}}-$(uname -m).qcow2"
-        cloud/build.sh "$IMAGE:$VARIANT-$VERSION" "$bootc" "$qcow2"
+        cloud/build.sh "$IMAGE:$VARIANT" "$bootc" "$qcow2"
         sha256sum "$qcow2" > "$qcow2.sha256"

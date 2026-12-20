@@ -142,6 +142,11 @@ if ! systemd-detect-virt -cq; then
 fi
 
 bootc status
+# bootc's update timer is enabled by default (README, Updates). A container has
+# no systemd running: is-enabled reads the links in /etc as the image has them,
+# which is all the arm64, 16k and 64k jobs can check. The VM is an installed
+# system, so there it is the /etc the install left.
+test "$(systemctl is-enabled bootc-fetch-apply-updates.timer)" = enabled
 for c in "sbx version" "llmman --version" "herdr --version" "opencode --version" \
          "openclaw --version" "goose --version" \
          "codexbar --version" "qemu-img --version" "openshell --version" "nvkectl version" \
