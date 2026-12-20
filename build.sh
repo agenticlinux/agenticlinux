@@ -850,6 +850,19 @@ fi
 # The second empties /tmp (it is /var/tmp) on shutdown, as the tmpfs it replaced
 systemctl enable docker.service agenticlinux-clean-var-tmp.service
 
+# bootc's own timer fetches and applies updates (README, Updates). Enabled here
+# and not by a preset, which applies at first boot only: /etc is merged on
+# every update, so a machine that takes this image by hand gets it too. Fails
+# the build if the base image's bootc has no such unit.
+systemctl enable bootc-fetch-apply-updates.timer
+systemctl is-enabled --quiet bootc-fetch-apply-updates.timer
+# On a disk made by bootc install to-disk, systemd automounts /boot and lets it
+# go after two idle minutes, and bootc cannot reach it then (bootc-dev/bootc#2402):
+# the timer's run fails, or stages an image that is never finalized and the
+# machine reboots into the same one. Masked, ostree's own /boot mount is the
+# only one, as on a disk that lists /boot in fstab. cloud/Dockerfile does the same.
+ln -sfn /dev/null /etc/systemd/system/boot.automount
+
 # Masked as well, in case a drop-in is overridden
 systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target \
                suspend-then-hibernate.target

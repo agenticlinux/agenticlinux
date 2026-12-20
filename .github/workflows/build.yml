@@ -313,11 +313,12 @@ jobs:
           NOTES: |
             Images: https://hub.docker.com/r/${{ vars.DOCKER_HUB_USER }}/agenticlinux/tags?name=${{ needs.setup.outputs.tag }}
 
-            The ISOs are network installers that install the matching image from
-            Docker Hub, so they need a network connection during install.
+            The ISOs are network installers that install the variant's newest image
+            from Docker Hub, so they need a network connection during install.
 
             The qcow2 disks are cloud-init images for vmmbox or any NoCloud host:
-            small, they stage the matching image from Docker Hub for the next boot.
+            small, they stage the variant's newest image from Docker Hub for the
+            next boot. That image can be newer than this release.
         run: |
           for i in $(seq 5); do
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
@@ -341,10 +342,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build ISO
         # iso/build.sh runs in a container of the image's distribution: that
-        # is where lorax and the network installer ISO come from
+        # is where lorax and the network installer ISO come from. It installs
+        # the variant's tag, not <variant>-<version>: a machine on that tag gets
+        # no updates, as it never moves (README, Updates).
         env:
           VARIANT: ${{ matrix.variant }}
-          TAG: ${{ needs.setup.outputs.tag }}
           BUILDER: ${{ startsWith(matrix.variant, 'centos-') && format('quay.io/centos/centos:stream{0}', env.CENTOS) || format('fedora:{0}', startsWith(matrix.variant, 'fedora44-') && env.FEDORA_PREVIOUS || env.FEDORA) }}
         run: |
           # The default release's ISO is named for the plain desktop
@@ -352,15 +354,13 @@ jobs:
           iso="agenticlinux-${VARIANT#"fedora$FEDORA-"}-$(uname -m).iso"
           for i in $(seq 12); do docker pull "$BUILDER" && break || sleep 20; done
           docker run --rm -v "$PWD:/w" -w /w -e REPO_URL "$BUILDER" \
-            iso/build.sh "$IMAGE:$VARIANT-$TAG" "$VARIANT" "/w/$iso"
+            iso/build.sh "$IMAGE:$VARIANT" "$VARIANT" "/w/$iso"
           sha256sum "$iso" > "$iso.sha256"
       # Not fatal while it is new: the ISO is published without it if it fails
       - uses: ./.github/actions/qcow2
         continue-on-error: true
         env:
           VARIANT: ${{ matrix.variant }}
-        with:
-          version: ${{ needs.setup.outputs.tag }}
       - name: Upload to release
         env:
           GH_TOKEN: ${{ github.token }}

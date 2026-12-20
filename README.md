@@ -271,9 +271,10 @@ timeout, which the image sets to nothing and 0.
 
 ## Install
 
-The ISO is a network installer preset to pull the matching image from Docker
-Hub, so the install needs a network connection; disk, user and locale are
-chosen in the installer as usual, with plain xfs partitions as the default.
+The ISO is a network installer preset to pull the variant's newest image from
+Docker Hub at install time, so the install needs a network connection; disk,
+user and locale are chosen in the installer as usual, with plain xfs partitions
+as the default.
 
 Or switch an existing bootc system:
 
@@ -297,10 +298,11 @@ vmmbox run agenticlinux bash          # or agenticlinux:kde, agenticlinux:fedora
 ```
 
 The qcow2 boots as a cloud image within a minute. A full disk would be 8-10 GB,
-so it stages the matching image from Docker Hub in the background instead, a few
-minutes (`journalctl -u agenticlinux-stage`). Once `bootc status` shows it staged,
-`vmmbox stop agenticlinux` and run it again to boot AgenticLinux. `cloud/` builds
-it; `/Users` is a symlink into `/var` for vmmbox's macOS home mount.
+so instead it stages the variant's newest image from Docker Hub in the background
+at first boot, a few minutes (`journalctl -u agenticlinux-stage`). Once
+`bootc status` shows it staged, `vmmbox stop agenticlinux` and run it again to
+boot AgenticLinux. `cloud/` builds it; `/Users` is a symlink into `/var` for
+vmmbox's macOS home mount.
 
 The root filesystem (which holds `/var`, `/home` and `/root`) defaults to xfs
 for both `bootc install` and the ISO.
@@ -313,8 +315,8 @@ else that writes to `/tmp`. Like a tmpfs it is emptied on shutdown and reboot
 systemd-tmpfiles removes files older than 10 days while it runs. `/var/tmp` is
 the same directory: keep nothing there that must survive a reboot.
 
-The images are not signed: pulling one, from the ISO or `bootc switch`, relies
-on Docker Hub over HTTPS.
+The images are not signed: pulling one, from the ISO, `bootc switch` or an
+automatic update, relies on Docker Hub over HTTPS.
 
 ## Updates
 
@@ -330,7 +332,9 @@ sudo bootc rollback         # boot the previous image next time; again to undo
 ```
 
 `/var` is shared by both images, so a rollback does not undo changes to your
-data.
+data. With the timer below on, a rollback lasts only until the next check, which
+brings the newest image back and reboots into it; turn the timer off first to
+stay on the older image.
 
 The default tags (`kde`, `gnome`, ...) moved from Fedora 44 to Fedora 45, so a
 machine that followed one is taken to Fedora 45 by its next `bootc upgrade`.
@@ -343,9 +347,32 @@ migrated state, which the older release refuses: stop the gateway, put each
 database's newest `*.pre-startup-migration-*.bak` back in its place, and delete
 `~/.local/state/agenticlinux/openclaw-doctor-version`.
 
+Updates are automatic. bootc's timer, `bootc-fetch-apply-updates.timer`, is on in
+every image. It checks an hour after boot and then eight hours after each earlier
+check, each time plus a random delay of up to two hours, and the machine reboots
+by itself as soon as a check has staged a new image. It does not ask: whatever is
+running, the agents included, is stopped. The image is rebuilt every 4 hours (the
+`16k-` and `64k-` variants every 12) and each build that passes its tests is a new
+image, so a machine that stays up will often find one at a check and reboot
+several times a day. One command turns it off, and the setting stays through later
+updates; the same command with `enable` turns it back on:
+
+```sh
+sudo systemctl disable --now bootc-fetch-apply-updates.timer
+sudo systemctl enable --now bootc-fetch-apply-updates.timer
+```
+
+With it off, an update comes only from `bootc upgrade`, as above.
+
 A failed update rolls back by itself. The new image gets three boot attempts,
 and if it does not come up healthy the machine returns to the previous image and
-does not retry the bad one; see [bootguard](bootguard/README.md).
+never boots the bad one again; see [bootguard](bootguard/README.md). An image its
+preflight rejects is discarded at shutdown, after the timer has asked for the
+reboot, so the machine restarts into the image it already runs. While the
+variant's tag still serves a rejected image, each check stages it again and
+reboots for it, into the image the machine already runs. That repeats every one
+to three hours until a newer image is published under the tag. Turning the timer
+off, with the command above, stops it.
 
 Every build is also tagged `<variant>-<version>`, the name of a
 [release](https://github.com/ericcurtin/agenticlinux/releases). The version is
@@ -356,13 +383,8 @@ too. Switch to one to pin it, and back to the variant's tag to follow the newest
 sudo bootc switch docker.io/ericcurtin044/agenticlinux:kde-45.YYYYMMDD.N
 ```
 
-Nothing updates on its own by default. bootc's timer checks an hour after boot
-and about every eight hours after that, and reboots as soon as it finds a new
-image:
-
-```sh
-sudo systemctl enable --now bootc-fetch-apply-updates.timer
-```
+A pinned machine receives no new images: that tag is written once, by the build
+it names, and only moves if that same build is run again from the start.
 
 ## 16k kernels
 

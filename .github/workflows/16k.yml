@@ -87,4 +87,3 @@ jobs:
       - uses: ./.github/actions/iso
         with:
           name: 16k-${{ matrix.variant }}
-          version: ${{ steps.out.outputs.version }}
