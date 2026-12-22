@@ -1,0 +1,62 @@
+{
+  "apiVersion": "org.containers.bootc/v1",
+  "kind": "BootcHost",
+  "metadata": {
+    "name": "host"
+  },
+  "spec": {},
+  "status": {
+    "staged": null,
+    "booted": {
+      "image": {
+        "image": {
+          "image": "quay.io/example/os:latest",
+          "transport": "registry"
+        },
+        "version": "45.20261202.0",
+        "timestamp": "2026-12-02T00:00:00Z",
+        "imageDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "architecture": "amd64"
+      },
+      "cachedUpdate": null,
+      "incompatible": false,
+      "pinned": false,
+      "softRebootCapable": false,
+      "downloadOnly": false,
+      "store": "ostreeContainer",
+      "ostree": {
+        "stateroot": "default",
+        "checksum": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "deploySerial": 0
+      },
+      "composefs": null
+    },
+    "rollback": {
+      "image": {
+        "image": {
+          "image": "quay.io/example/os:latest",
+          "transport": "registry"
+        },
+        "version": "45.20261201.0",
+        "timestamp": "2026-12-01T00:00:00Z",
+        "imageDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "architecture": "amd64"
+      },
+      "cachedUpdate": null,
+      "incompatible": false,
+      "pinned": false,
+      "softRebootCapable": false,
+      "downloadOnly": false,
+      "store": "ostreeContainer",
+      "ostree": {
+        "stateroot": "default",
+        "checksum": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "deploySerial": 0
+      },
+      "composefs": null
+    },
+    "otherDeployments": [],
+    "rollbackQueued": true,
+    "type": "bootcHost"
+  }
+}

@@ -1,10 +1,12 @@
-//! KEY=VALUE config: defaults in /usr/lib, overrides in /etc.
+//! KEY=VALUE config: defaults in /usr/lib, overrides in /etc. In each directory the
+//! drop-ins `bootguard.conf.d/*.conf` follow `bootguard.conf`; later files win.
 
+use crate::paths;
 use std::collections::HashMap;
 use std::time::Duration;
 
-pub const DEFAULT_PATH: &str = "/usr/lib/agenticlinux-bootguard/bootguard.conf";
-pub const ETC_PATH: &str = "/etc/agenticlinux-bootguard/bootguard.conf";
+const FILE: &str = "bootguard.conf";
+const DROPIN_DIR: &str = "bootguard.conf.d";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -74,12 +76,40 @@ impl Config {
 
     pub fn load() -> Config {
         let mut m = HashMap::new();
-        for p in [DEFAULT_PATH, ETC_PATH] {
-            if let Ok(t) = std::fs::read_to_string(p) {
-                m.extend(parse_kv(&t));
-            }
+        for dir in paths::bases() {
+            m.extend(read_layer(&dir));
         }
         Config::from_map(&m)
+    }
+}
+
+/// The settings of one directory: its config file, then its drop-ins.
+fn read_layer(dir: &str) -> HashMap<String, String> {
+    let mut files = vec![std::path::PathBuf::from(dir).join(FILE)];
+    let mut dropins: Vec<_> = std::fs::read_dir(format!("{dir}/{DROPIN_DIR}"))
+        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "conf")).collect())
+        .unwrap_or_default();
+    dropins.sort();
+    files.extend(dropins);
+    let mut m = HashMap::new();
+    for f in files {
+        if let Ok(t) = std::fs::read_to_string(f) {
+            m.extend(parse_kv(&t));
+        }
+    }
+    m
+}
+
+/// The former name the image configured. Only the vendor directory counts: the
+/// name describes the image, not a machine.
+pub fn vendor_legacy_name() -> Option<String> {
+    let m = read_layer(&paths::abs(&format!("/usr/lib/{}", paths::NAME)));
+    let name = m.get("LEGACY_NAME").filter(|v| !v.is_empty())?;
+    if paths::is_valid_name(name) {
+        Some(name.clone())
+    } else {
+        crate::warn!("ignoring invalid LEGACY_NAME {name:?}");
+        None
     }
 }
 
@@ -97,6 +127,49 @@ mod tests {
         assert!(!c.enabled);
         assert!(c.preflight);
         assert_eq!(c.check_timeout, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn dropins_apply_in_name_order_and_admin_directories_win() {
+        let root = paths::TestRoot::new("cfg");
+        root.put("/usr/lib/bootguard/bootguard.conf", "MAX_ATTEMPTS=3\nCHECK_TIMEOUT=100\nREQUIRED_UNITS=\"a\"\n");
+        root.put("/usr/lib/bootguard/bootguard.conf.d/20-b.conf", "MAX_ATTEMPTS=5\n");
+        root.put("/usr/lib/bootguard/bootguard.conf.d/10-a.conf", "MAX_ATTEMPTS=4\nCHECK_TIMEOUT=50\n");
+        root.put("/usr/lib/bootguard/bootguard.conf.d/30-ignored.txt", "MAX_ATTEMPTS=9\n");
+        let c = Config::load();
+        assert_eq!((c.max_attempts, c.check_timeout.as_secs()), (5, 50));
+        root.put("/etc/bootguard/bootguard.conf.d/00-admin.conf", "MAX_ATTEMPTS=2\n");
+        assert_eq!(Config::load().max_attempts, 2, "an admin drop-in beats every vendor file");
+        root.put("/etc/bootguard/bootguard.conf", "MAX_ATTEMPTS=7\n");
+        assert_eq!(Config::load().max_attempts, 2, "a drop-in beats the file of its own directory");
+        assert_eq!(Config::load().required_units, vec!["a"]);
+    }
+
+    #[test]
+    fn former_name_comes_from_the_vendor_directory_only() {
+        let root = paths::TestRoot::new("legacy-name");
+        assert_eq!(vendor_legacy_name(), None);
+        root.put("/etc/bootguard/bootguard.conf", "LEGACY_NAME=from-etc\n");
+        assert_eq!(vendor_legacy_name(), None);
+        root.put("/usr/lib/bootguard/bootguard.conf.d/10-legacy.conf", "LEGACY_NAME=old-name\n");
+        assert_eq!(vendor_legacy_name().as_deref(), Some("old-name"));
+        root.put("/usr/lib/bootguard/bootguard.conf.d/20-bad.conf", "LEGACY_NAME=../etc\n");
+        assert_eq!(vendor_legacy_name(), None, "a name that is not a plain file name is refused");
+    }
+
+    #[test]
+    fn config_of_the_former_name_sits_between_vendor_and_admin() {
+        let root = paths::TestRoot::new("cfg-legacy");
+        paths::set_legacy(Some("old".into()));
+        root.put("/usr/lib/bootguard/bootguard.conf", "MAX_ATTEMPTS=3\n");
+        root.put("/etc/old/bootguard.conf", "MAX_ATTEMPTS=6\nTRIAL_TIMEOUT=90\n");
+        let c = Config::load();
+        assert_eq!((c.max_attempts, c.trial_timeout.as_secs()), (6, 90), "the old admin config still applies");
+        root.put("/etc/bootguard/bootguard.conf", "MAX_ATTEMPTS=8\n");
+        let c = Config::load();
+        assert_eq!((c.max_attempts, c.trial_timeout.as_secs()), (8, 90), "the new admin config wins");
+        paths::set_legacy(None);
+        assert_eq!(Config::load().trial_timeout.as_secs(), 600, "without a former name /etc/old is not read");
     }
 
     #[test]

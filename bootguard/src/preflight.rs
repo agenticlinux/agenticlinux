@@ -18,7 +18,11 @@ pub struct Finding {
 
 impl Finding {
     pub fn tag(&self) -> &'static str {
-        if self.fatal { "FAIL" } else { "note" }
+        if self.fatal {
+            "FAIL"
+        } else {
+            "note"
+        }
     }
 }
 
@@ -112,11 +116,12 @@ fn check_bzimage(head: &[u8], size: u64) -> Result<(), String> {
 fn is_init(name: &str, mode: u64) -> bool {
     let n = name.trim_start_matches("./").trim_start_matches('/');
     let named = ["init", "sbin/init", "usr/sbin/init", "usr/lib/systemd/systemd", "lib/systemd/systemd"].contains(&n);
-    named && match mode & 0o170000 {
-        0o120000 => true,
-        0o100000 => mode & 0o111 != 0,
-        _ => false,
-    }
+    named
+        && match mode & 0o170000 {
+            0o120000 => true,
+            0o100000 => mode & 0o111 != 0,
+            _ => false,
+        }
 }
 
 /// `Some(true)` for a CRC-format (070702) cpio header, which checksums its data.
@@ -158,9 +163,7 @@ pub fn initramfs_payload_offset(f: &File, len: u64) -> Result<(u64, bool), Strin
         loop {
             let mut h = [0u8; 110];
             f.read_exact_at(&mut h, o).map_err(|e| format!("early cpio header: {e}"))?;
-            let hex = |a: usize| {
-                std::str::from_utf8(&h[a..a + 8]).ok().and_then(|s| u64::from_str_radix(s, 16).ok())
-            };
+            let hex = |a: usize| std::str::from_utf8(&h[a..a + 8]).ok().and_then(|s| u64::from_str_radix(s, 16).ok());
             let crc = cpio_has_checksum(&h[..6]).ok_or("bad cpio magic")?;
             let (Some(mode), Some(fsz), Some(nsz), Some(sum)) = (hex(14), hex(54), hex(94), hex(102)) else {
                 return Err("bad cpio header".into());
@@ -335,10 +338,11 @@ fn resolve_beneath(root: &Path, path: &str) -> Option<PathBuf> {
     Some(root.join(done))
 }
 
-fn check_tool(deploy: &Path, tool: &str) -> Option<Finding> {
-    let found = resolve_beneath(deploy, tool).is_some_and(|p| crate::sys::is_executable(&p));
-    (!found)
-        .then(|| fatal(format!("new image has no executable {tool}; a trial boot could never be confirmed")))
+/// The image must carry the tool under one of the accepted names: ours, or the
+/// former name when the image configured one (an older image has only that).
+fn check_tools(deploy: &Path, tools: &[String]) -> Option<Finding> {
+    let found = tools.iter().any(|t| resolve_beneath(deploy, t).is_some_and(|p| crate::sys::is_executable(&p)));
+    (!found).then(|| fatal(format!("new image has no executable {}; a trial boot could never be confirmed", tools.join(" or "))))
 }
 
 fn read_head(path: &Path, n: usize) -> Result<(Vec<u8>, u64), String> {
@@ -350,16 +354,15 @@ fn read_head(path: &Path, n: usize) -> Result<(Vec<u8>, u64), String> {
 }
 
 fn subdirs(dir: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect())
-        .unwrap_or_default();
+    let mut v: Vec<PathBuf> =
+        std::fs::read_dir(dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
     v.sort();
     v
 }
 
-/// Run every static check against a deployment's file tree; `extra_etc` are
-/// further `/etc` directories whose fstab will apply.
-pub fn run(deploy: &Path, tool: &str, extra_etc: &[PathBuf]) -> Vec<Finding> {
+/// Run every static check against a deployment's file tree, which must carry one of
+/// `tools`; the fstab of each `extra_etc` directory applies too.
+pub fn run(deploy: &Path, tools: &[String], extra_etc: &[PathBuf]) -> Vec<Finding> {
     if !deploy.is_dir() {
         return vec![fatal(format!("staged deployment {} not found", deploy.display()))];
     }
@@ -404,9 +407,10 @@ pub fn run(deploy: &Path, tool: &str, extra_etc: &[PathBuf]) -> Vec<Finding> {
     }
     // bootc only reads *.toml
     for p in files.into_iter().filter(|p| p.extension().is_some_and(|x| x == "toml")) {
-        match std::fs::read_to_string(&p).map_err(|e| format!("cannot read: {e}")).and_then(|t| {
-            parse_kargs_toml(&t, std::env::consts::ARCH).map_err(|e| format!("invalid TOML: {e}"))
-        }) {
+        match std::fs::read_to_string(&p)
+            .map_err(|e| format!("cannot read: {e}"))
+            .and_then(|t| parse_kargs_toml(&t, std::env::consts::ARCH).map_err(|e| format!("invalid TOML: {e}")))
+        {
             Ok(k) => out.extend(check_kargs(&k, &exists).into_iter().map(|m| fatal(format!("{}: {m}", p.display())))),
             Err(e) => out.push(fatal(format!("{}: {e}", p.display()))),
         }
@@ -415,7 +419,7 @@ pub fn run(deploy: &Path, tool: &str, extra_etc: &[PathBuf]) -> Vec<Finding> {
     // Staged /etc is merged again at finalize, so check every source.
     let mut seen = HashSet::new();
     let extra = extra_etc.iter().map(|d| d.join("fstab"));
-    for p in [deploy.join("etc/fstab"), PathBuf::from("/etc/fstab"), deploy.join("usr/etc/fstab")].into_iter().chain(extra) {
+    for p in [deploy.join("etc/fstab"), PathBuf::from(crate::paths::abs("/etc/fstab")), deploy.join("usr/etc/fstab")].into_iter().chain(extra) {
         // Missing is fine, unreadable is fatal.
         let msgs = match crate::sys::read_or_empty(&p.to_string_lossy()) {
             Ok(t) => check_fstab(&t, &exists).into_iter().map(|m| format!("{}: {m}", p.display())).collect(),
@@ -424,7 +428,7 @@ pub fn run(deploy: &Path, tool: &str, extra_etc: &[PathBuf]) -> Vec<Finding> {
         out.extend(msgs.into_iter().filter(|m| seen.insert(m.clone())).map(fatal));
     }
 
-    out.extend(check_tool(deploy, tool));
+    out.extend(check_tools(deploy, tools));
     out
 }
 
@@ -451,6 +455,14 @@ mod tests {
         fn as_ref(&self) -> &Path {
             &self.0
         }
+    }
+
+    fn tools(t: &str) -> Vec<String> {
+        vec![t.to_string()]
+    }
+
+    fn check_tool(deploy: &Path, tool: &str) -> Option<Finding> {
+        check_tools(deploy, &tools(tool))
     }
 
     fn tmp(name: &str, data: &[u8]) -> Tmp {
@@ -480,7 +492,19 @@ mod tests {
     fn cpio_mode(name: &str, data: &[u8], nsz: usize, mode: u32) -> Vec<u8> {
         let mut v = format!(
             "070701{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}",
-            0, mode, 0, 0, 1, 0, data.len(), 0, 0, 0, 0, nsz, 0
+            0,
+            mode,
+            0,
+            0,
+            1,
+            0,
+            data.len(),
+            0,
+            0,
+            0,
+            0,
+            nsz,
+            0
         )
         .into_bytes();
         v.extend_from_slice(name.as_bytes());
@@ -602,12 +626,7 @@ mod tests {
         let t = cpio_entry("init", &data, 5).len();
         big_trailer[t + 54..t + 62].copy_from_slice(b"00010000");
         let no_trailer = cpio_entry("init", &data, 5);
-        let files = [
-            tmp("crc-ok", &crc(sum)),
-            tmp("crc-bad", &crc(sum + 1)),
-            tmp("bigtrailer", &big_trailer),
-            tmp("notrailer", &no_trailer),
-        ];
+        let files = [tmp("crc-ok", &crc(sum)), tmp("crc-bad", &crc(sum + 1)), tmp("bigtrailer", &big_trailer), tmp("notrailer", &no_trailer)];
         assert!(check_initramfs(&files[0]).is_empty());
         for (p, why) in files[1..].iter().zip(["checksum mismatch", "past end", "without a trailer"]) {
             let r = check_initramfs(p);
@@ -669,7 +688,7 @@ mod tests {
         std::fs::write(k.join("README"), "not [ toml").unwrap();
         std::fs::write(k.join("10-bad.toml"), "kargs = [").unwrap();
         std::fs::write(k.join("20-binary.toml"), [0xff, 0xfe]).unwrap();
-        let msgs: Vec<_> = run(&d, "/usr/bin/t", &[]).into_iter().map(|f| f.msg).collect();
+        let msgs: Vec<_> = run(&d, &tools("/usr/bin/t"), &[]).into_iter().map(|f| f.msg).collect();
         assert!(!msgs.iter().any(|m| m.contains("README")), "{msgs:?}");
         assert!(msgs.iter().any(|m| m.contains("10-bad.toml") && m.contains("invalid TOML")), "{msgs:?}");
         assert!(msgs.iter().any(|m| m.contains("20-binary.toml") && m.contains("cannot read")), "{msgs:?}");
@@ -680,7 +699,7 @@ mod tests {
     fn unreadable_kargs_dir_is_fatal_but_a_missing_one_is_not() {
         let d = std::env::temp_dir().join(format!("bg-kdir-{}", std::process::id()));
         std::fs::create_dir_all(d.join("usr/lib/bootc")).unwrap();
-        let bad = |d: &Path| run(d, "/usr/bin/t", &[]).into_iter().filter(|f| f.msg.contains("kargs.d: cannot read")).count();
+        let bad = |d: &Path| run(d, &tools("/usr/bin/t"), &[]).into_iter().filter(|f| f.msg.contains("kargs.d: cannot read")).count();
         assert_eq!(bad(&d), 0, "missing");
         // Not a directory.
         std::fs::write(d.join("usr/lib/bootc/kargs.d"), "x").unwrap();
@@ -728,7 +747,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("bg-fstab-{}", std::process::id()));
         std::fs::create_dir_all(d.join("etc")).unwrap();
         let fstab = d.join("etc/fstab");
-        let bad = |d: &Path| run(d, "/usr/bin/t", &[]).into_iter().filter(|f| f.msg.contains("cannot read")).count();
+        let bad = |d: &Path| run(d, &tools("/usr/bin/t"), &[]).into_iter().filter(|f| f.msg.contains("cannot read")).count();
         assert_eq!(bad(&d), 0, "missing fstab");
         std::fs::write(&fstab, [0xff, 0xfe]).unwrap();
         assert_eq!(bad(&d), 1, "invalid UTF-8");
@@ -751,6 +770,48 @@ mod tests {
         assert!(check_tool(&d, tool).is_none());
         std::fs::create_dir_all(d.join("usr/bin/dir")).unwrap();
         assert!(check_tool(&d, "/usr/bin/dir").is_some());
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    /// The layout of /usr/bin in an image that keeps the former name as a symlink:
+    /// the former binary's preflight and ours must both accept it.
+    #[test]
+    fn symlink_under_the_former_name_satisfies_the_former_binarys_check() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let d = std::env::temp_dir().join(format!("bg-former-link-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("usr/bin")).unwrap();
+        std::fs::write(d.join("usr/bin/bootguard"), "x").unwrap();
+        std::fs::set_permissions(d.join("usr/bin/bootguard"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("bootguard", d.join("usr/bin/agenticlinux-bootguard")).unwrap();
+        // What the former binary asked for: one path, resolved inside the image.
+        assert!(check_tool(&d, "/usr/bin/agenticlinux-bootguard").is_none());
+        assert!(check_tool(&d, "/usr/bin/bootguard").is_none());
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn tool_may_carry_either_name_when_a_former_name_is_configured() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("bg-either-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("usr/bin")).unwrap();
+        let exec = |name: &str| {
+            std::fs::write(d.join("usr/bin").join(name), "x").unwrap();
+            std::fs::set_permissions(d.join("usr/bin").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let ours = ["/usr/bin/bootguard".to_string()];
+        let both = ["/usr/bin/bootguard".to_string(), "/usr/bin/old-name".to_string()];
+        let missing = check_tools(&d, &both).expect("neither name present is fatal");
+        assert!(missing.fatal && missing.msg.contains("/usr/bin/bootguard or /usr/bin/old-name"), "{}", missing.msg);
+        assert!(check_tools(&d, &ours).is_some());
+        exec("old-name");
+        assert!(check_tools(&d, &both).is_none(), "an older image with only the former name is accepted");
+        assert!(check_tools(&d, &ours).is_some(), "without a former name it is not");
+        exec("bootguard");
+        assert!(check_tools(&d, &both).is_none() && check_tools(&d, &ours).is_none());
+        std::fs::remove_file(d.join("usr/bin/old-name")).unwrap();
+        assert!(check_tools(&d, &both).is_none());
+        std::fs::set_permissions(d.join("usr/bin/bootguard"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(check_tools(&d, &both).is_some(), "a non-executable file does not count");
         std::fs::remove_dir_all(d).ok();
     }
 }

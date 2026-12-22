@@ -1,0 +1,11 @@
+[Unit]
+Description=stateguard: automatic checkpoint every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

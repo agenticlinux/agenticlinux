@@ -431,6 +431,23 @@ for oc in $oc_tags; do
   done
   break
 done
+# The RPM goes first: its app takes /usr/bin/opencode, the CLI's name. It also needs
+# /opt, a dangling link on Fedora, to exist.
+curl -o /tmp/opencode-desktop.rpm "$oc_url/download/$oc/$oc_rpm"
+install -d "$(readlink -f /opt)"
+# The app loads libxkbcommon-x11 on X11, which its RPM does not require
+dnf -y install /tmp/opencode-desktop.rpm libxkbcommon-x11
+rm -rf /opt/OpenCode
+oc_app=/usr/share/applications/ai.opencode.desktop.desktop
+if ! { [ -f /usr/bin/opencode ] && grep -q '^Exec=/usr/bin/opencode ' "$oc_app"; }; then
+  echo "OpenCode $oc: the desktop RPM's layout changed, update build.sh" >&2
+  exit 1
+fi
+# In the same directory, where it still finds /usr/share/opencode
+mv /usr/bin/opencode /usr/bin/opencode-desktop
+sed -i 's|^Exec=/usr/bin/opencode |Exec=/usr/bin/opencode-desktop |' \
+  "$oc_app" /usr/share/applications/opencode-desktop.desktop
+ln -sfn opencode-desktop /usr/bin/ai.opencode
 curl "$oc_url/download/$oc/$oc_cli" | tar xz -C /usr/bin --no-same-owner opencode
 /usr/bin/opencode --version
 
@@ -507,21 +524,6 @@ mkdir /tmp/openshell
 /usr/bin/openshell --version
 
 # --- Desktop apps -----------------------------------------------------------
-# OpenCode's desktop app comes as an RPM.
-curl -o /tmp/opencode-desktop.rpm "$oc_url/download/$oc/$oc_rpm"
-# OpenCode's RPM installs into /opt, which bootc keeps in the mutable /var
-# (there after the first install, never updated), so it moves under /usr.
-# Fedora's /opt is a dangling link; rpm needs its target to exist.
-install -d "$(readlink -f /opt)"
-dnf -y install /tmp/opencode-desktop.rpm
-mv /opt/OpenCode /usr/lib/opencode-desktop
-sed -i 's|/opt/OpenCode/|/usr/lib/opencode-desktop/|' \
-  /usr/share/applications/opencode-desktop.desktop /usr/share/applications/ai.opencode.desktop.desktop
-# The %post's alternatives entry points into /opt too
-update-alternatives --remove ai.opencode /opt/OpenCode/ai.opencode || true
-ln -sfn ../lib/opencode-desktop/ai.opencode /usr/bin/ai.opencode
-ln -sfn ../lib/opencode-desktop/ai.opencode /usr/bin/opencode-desktop
-
 # Goose: the desktop app's RPM, from the newest release that has this
 # architecture's uploaded. Releases are published before their assets are (the
 # last of 1.51.0's came 18 hours later) and 1.47.0 has no arm64 RPM at all.
@@ -581,8 +583,8 @@ EOF
 
 # --- Browser ----------------------------------------------------------------
 # Google Chrome from Google's repository (signed, one per architecture; the
-# RPM's %post would write the same file). Chrome installs into /opt like
-# OpenCode and moves under /usr the same way: its launcher finds its files
+# RPM's %post would write the same file). Chrome installs into /opt, which
+# OpenCode's step made room for, and moves under /usr: its launcher finds its files
 # through readlink -f, the menu entries go through
 # /usr/bin/google-chrome-stable, and only GNOME's default-apps entry names the
 # directory. The repository and the daily cron job that re-adds it are how
@@ -856,12 +858,8 @@ systemctl enable docker.service agenticlinux-clean-var-tmp.service
 # the build if the base image's bootc has no such unit.
 systemctl enable bootc-fetch-apply-updates.timer
 systemctl is-enabled --quiet bootc-fetch-apply-updates.timer
-# On a disk made by bootc install to-disk, systemd automounts /boot and lets it
-# go after two idle minutes, and bootc cannot reach it then (bootc-dev/bootc#2402):
-# the timer's run fails, or stages an image that is never finalized and the
-# machine reboots into the same one. Masked, ostree's own /boot mount is the
-# only one, as on a disk that lists /boot in fstab. cloud/Dockerfile does the same.
-ln -sfn /dev/null /etc/systemd/system/boot.automount
+# usr/lib/systemd/system/boot.automount masks gpt-auto's idle-unmounting /boot
+# automount, under which updates are not applied (bootc-dev/bootc#2402)
 
 # Masked as well, in case a drop-in is overridden
 systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target \

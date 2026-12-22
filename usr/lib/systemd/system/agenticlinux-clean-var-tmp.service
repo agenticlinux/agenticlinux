@@ -3,9 +3,9 @@ Description=Empty /var/tmp (and so /tmp) on shutdown and reboot
 DefaultDependencies=no
 RequiresMountsFor=/var/tmp
 # Units stop in reverse start order, so starting before sysinit.target (ahead of
-# every ordinary service) makes this stop after them. The bootguard arm step and
-# the finalizers are ordered by hand, and bootc writes to /tmp there.
-Before=sysinit.target shutdown.target agenticlinux-bootguard-arm.service ostree-finalize-staged.service bootc-finalize-staged.service
+# every ordinary service) makes this stop after them. stateguard's checkpoint, the
+# bootguard arm step and the finalizers are ordered by hand: bootc writes to /tmp.
+Before=sysinit.target shutdown.target stateguard-deployment.service bootguard-arm.service ostree-finalize-staged.service bootc-finalize-staged.service
 # Without Conflicts= systemd never stops this unit, so ExecStop never runs.
 Conflicts=shutdown.target
 

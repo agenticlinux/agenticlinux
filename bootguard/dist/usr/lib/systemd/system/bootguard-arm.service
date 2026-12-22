@@ -1,5 +1,5 @@
 [Unit]
-Description=AgenticLinux boot guard: preflight and arm a trial before an update is applied
+Description=Boot guard: preflight and arm a trial before an update is applied
 DefaultDependencies=no
 ConditionPathExists=|/run/ostree-booted
 ConditionKernelCommandLine=|composefs
@@ -14,7 +14,7 @@ Before=final.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/true
-ExecStop=/usr/bin/agenticlinux-bootguard arm
+ExecStop=/usr/bin/bootguard arm
 TimeoutStopSec=300
 
 [Install]

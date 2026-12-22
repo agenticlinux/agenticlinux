@@ -1,8 +1,19 @@
 //! Pure decision logic and the GRUB snippet installer.
 
-pub const MARK_BEGIN: &str = "# BEGIN agenticlinux-bootguard v1";
-pub const MARK_END: &str = "# END agenticlinux-bootguard";
-pub const SNIPPET: &str = include_str!("grub-custom.cfg");
+const SNIPPET_TEMPLATE: &str = include_str!("grub-custom.cfg");
+
+/// First line of our block in `custom.cfg`; `name` is ours or the former name.
+pub fn mark_begin(name: &str) -> String {
+    format!("# BEGIN {name} v1")
+}
+
+pub fn mark_end(name: &str) -> String {
+    format!("# END {name}")
+}
+
+pub fn snippet(name: &str) -> String {
+    SNIPPET_TEMPLATE.replace("@NAME@", name)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Assessment {
@@ -51,11 +62,12 @@ pub fn on_check_failure(counter: Option<i32>) -> OnFailure {
 }
 
 /// Replace (or append) our marked block, preserving other content.
-pub fn merge_custom_cfg(existing: &str) -> String {
-    let block = format!("{MARK_BEGIN}\n{SNIPPET}{MARK_END}\n");
-    if let (Some(b), Some(e)) = (existing.find(MARK_BEGIN), existing.find(MARK_END)) {
+pub fn merge_custom_cfg(existing: &str, name: &str) -> String {
+    let (begin, end_mark) = (mark_begin(name), mark_end(name));
+    let block = format!("{begin}\n{}{end_mark}\n", snippet(name));
+    if let (Some(b), Some(e)) = (existing.find(&begin), existing.find(&end_mark)) {
         if b < e {
-            let mut end = e + MARK_END.len();
+            let mut end = e + end_mark.len();
             if existing[end..].starts_with('\n') {
                 end += 1;
             }
@@ -96,12 +108,45 @@ mod tests {
 
     #[test]
     fn custom_cfg_merge_is_idempotent_and_preserves_foreign_content() {
-        let once = merge_custom_cfg("set foo=bar\n");
+        let begin = mark_begin("bootguard");
+        let once = merge_custom_cfg("set foo=bar\n", "bootguard");
         assert!(once.starts_with("set foo=bar\n") && once.contains("decrement bg_counter"));
-        assert_eq!(merge_custom_cfg(&once), once);
-        let again = merge_custom_cfg(&format!("{once}menuentry x {{ }}\n"));
+        assert!(once.contains("# bootguard: count boot attempts"));
+        assert_eq!(merge_custom_cfg(&once, "bootguard"), once);
+        let again = merge_custom_cfg(&format!("{once}menuentry x {{ }}\n"), "bootguard");
         assert!(again.ends_with("menuentry x { }\n"));
-        assert_eq!(again.matches(MARK_BEGIN).count(), 1);
-        assert_eq!(merge_custom_cfg("").matches(MARK_BEGIN).count(), 1);
+        assert_eq!(again.matches(&begin).count(), 1);
+        assert_eq!(merge_custom_cfg("", "bootguard").matches(&begin).count(), 1);
+    }
+
+    /// What the former binary wrote into `custom.cfg`: after a rollback to it, it must
+    /// still recognise the block, or it would add one and count every boot twice.
+    const LEGACY_BLOCK: &str = include_str!("../testdata/legacy-custom.cfg");
+    const LEGACY: &str = "agenticlinux-bootguard";
+
+    /// The former binary's `snippet_present`: its marker and its whole snippet.
+    fn former_binary_finds_its_block(custom_cfg: &str) -> bool {
+        let snippet = LEGACY_BLOCK.split_once('\n').unwrap().1.strip_suffix("# END agenticlinux-bootguard\n").unwrap();
+        custom_cfg.contains("# BEGIN agenticlinux-bootguard v1") && custom_cfg.contains(snippet)
+    }
+
+    #[test]
+    fn block_for_the_former_name_is_byte_identical_to_the_former_binarys() {
+        assert_eq!(mark_begin(LEGACY), "# BEGIN agenticlinux-bootguard v1");
+        assert_eq!(mark_end(LEGACY), "# END agenticlinux-bootguard");
+        assert_eq!(merge_custom_cfg("", LEGACY), LEGACY_BLOCK);
+        let foreign = "set foo=bar\n";
+        assert_eq!(merge_custom_cfg(foreign, LEGACY), format!("{foreign}{LEGACY_BLOCK}"));
+        assert!(former_binary_finds_its_block(&merge_custom_cfg(foreign, LEGACY)));
+        assert!(!former_binary_finds_its_block(&merge_custom_cfg(foreign, "bootguard")), "the check does detect a different block");
+    }
+
+    #[test]
+    fn merge_does_not_duplicate_a_block_the_former_binary_wrote() {
+        for existing in [LEGACY_BLOCK.to_string(), format!("set a=b\n{LEGACY_BLOCK}menuentry x {{ }}\n")] {
+            let merged = merge_custom_cfg(&existing, LEGACY);
+            assert_eq!(merged, existing);
+            assert_eq!(merged.matches("# BEGIN").count(), 1);
+        }
     }
 }

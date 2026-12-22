@@ -1,0 +1,16 @@
+[Unit]
+Description=stateguard: follow the bootc deployments after boot
+After=local-fs.target
+
+[Service]
+# Not oneshot: the boot does not wait for it.
+Type=exec
+ExecStart=/usr/bin/stateguard deployment sync --quiet
+StateDirectory=stateguard
+StateDirectoryMode=0700
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+
+[Install]
+WantedBy=multi-user.target

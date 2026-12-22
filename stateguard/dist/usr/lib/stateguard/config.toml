@@ -1,0 +1,46 @@
+# Vendor defaults. Do not edit: put overrides in /etc/stateguard/config.toml
+# or /etc/stateguard/config.d/*.toml (see README.md, "Configuration").
+
+# Each human user's home (from /etc/passwd: uid in range, a login shell) is a tree
+# owned by that user.
+[homes]
+# A home on FUSE (virtiofs), 9p, NFS, SMB, CIFS, Ceph or AFS is skipped unless it has its own [[root]].
+enabled = true
+min_uid = 1000
+max_uid = 59999
+
+# /var is root's; homes under it have their own trees. Restoring Bootguard's records
+# would rewind its state without the bootloader's, so they are left out.
+[[root]]
+path = "/var"
+owner = 0
+exclude = ["/var/lib/bootguard", "/var/lib/agenticlinux-bootguard"]
+
+[retention]
+# Newest revisions kept per tree, and how long. 0 days: no age limit.
+keep_count = 500
+keep_days = 30
+# Below the larger of these free-space floors the oldest revisions are dropped, never
+# the newest; if that is not enough, checkpoints are refused.
+min_free_percent = 5
+min_free_bytes = "1G"
+# Share of the filesystem that content only history keeps may take, split between the
+# trees; over it the oldest revisions are dropped. 0: no limit.
+max_history_percent = 10
+
+[capture]
+# Largest file captured by copying, "0" for no limit. A file that can be
+# cloned (reflink) is never limited.
+max_file_size = "0"
+# Whether automatic checkpoints may copy files where they cannot clone them.
+automatic_copy = false
+# A full snapshot of the tree's state is written every this many revisions.
+snapshot_every = 50
+
+[deployments]
+# On bootc: checkpoint when leaving a deployment, and keep revisions as long as bootc
+# keeps theirs (needs stateguard-deployment{,-sync}.service).
+enabled = false
+command = ["bootc", "status", "--format=json"]
+# Seconds the checkpoint at shutdown may take before it is abandoned.
+shutdown_timeout = 120

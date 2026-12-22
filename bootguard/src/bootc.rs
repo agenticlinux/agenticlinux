@@ -50,10 +50,7 @@ pub struct Deployment {
 
 impl Deployment {
     pub fn dir(&self) -> std::path::PathBuf {
-        std::path::PathBuf::from(format!(
-            "/sysroot/ostree/deploy/{}/deploy/{}.{}",
-            self.stateroot, self.checksum, self.serial
-        ))
+        std::path::PathBuf::from(format!("/sysroot/ostree/deploy/{}/deploy/{}.{}", self.stateroot, self.checksum, self.serial))
     }
 }
 
@@ -122,7 +119,7 @@ pub fn parse_booted_is_default(out: &str) -> Result<bool, String> {
 /// Drop the staged deployment so `ostree-finalize-staged` has nothing to do.
 /// Returns whether one was staged.
 pub fn unstage() -> Result<bool, String> {
-    crate::sys::remove_if_exists("/run/ostree/staged-deployment")
+    crate::sys::remove_if_exists(&crate::paths::abs("/run/ostree/staged-deployment"))
 }
 
 #[cfg(test)]

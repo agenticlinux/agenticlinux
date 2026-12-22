@@ -1,0 +1,13 @@
+[Unit]
+Description=stateguard: automatic checkpoint of the protected trees
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/stateguard checkpoint --all --automatic --quiet -m "automatic (timer)"
+StateDirectory=stateguard
+StateDirectoryMode=0700
+# Runs in the background of whatever else the machine is doing.
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle

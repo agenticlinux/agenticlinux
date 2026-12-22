@@ -1,0 +1,4 @@
+# AgenticLinux is a bootc system: stateguard checkpoints when the machine leaves
+# a deployment and keeps what bootc can roll back to.
+[deployments]
+enabled = true

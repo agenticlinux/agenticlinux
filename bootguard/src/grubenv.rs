@@ -84,9 +84,7 @@ impl Env {
 
 pub fn read_file(path: &str) -> Result<(Env, usize), String> {
     let mut data = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_to_end(&mut data))
-        .map_err(|e| format!("read {path}: {e}"))?;
+    std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut data)).map_err(|e| format!("read {path}: {e}"))?;
     Ok((Env::parse(&data)?, data.len()))
 }
 

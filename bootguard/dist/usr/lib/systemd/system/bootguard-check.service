@@ -1,0 +1,12 @@
+[Unit]
+Description=Boot guard: health checks for a trial boot
+ConditionPathExists=/run/bootguard/trial
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bootguard check
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target

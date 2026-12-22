@@ -24,6 +24,8 @@ toolset.
 
 AgenticLinux is a [bootc](https://bootc-dev.github.io/bootc/) image: the whole
 OS ships as a container, so updates are atomic and rollback is one command.
+[stateguard](stateguard/README.md) adds the same for your data: an undo for what
+an agent does to your files in `/var` and your home directory.
 It is built from Fedora 45 (or Fedora 44) packages on the
 [fedora-ostree-desktops](https://quay.io/organization/fedora-ostree-desktops)
 images, or from CentOS Stream 10 packages (with EPEL) on the
@@ -135,8 +137,8 @@ The desktop apps of the agents that publish an RPM are installed from it,
 and start from the applications menu or as `opencode-desktop` and
 `goose-desktop`:
 
-- **OpenCode**: relocated from `/opt` to `/usr/lib` so it is part of the
-  image rather than of the machine's first install.
+- **OpenCode**: its RPM installs the app as `/usr/bin/opencode`; it is renamed to
+  `opencode-desktop`, and `opencode` is the command line agent.
 - **Goose**: its RPM installs under `/usr/lib` and carries the `goose`
   CLI, which `/usr/bin/goose` links to, so the CLI and the app are always
   the same version.
@@ -334,7 +336,8 @@ sudo bootc rollback         # boot the previous image next time; again to undo
 `/var` is shared by both images, so a rollback does not undo changes to your
 data. With the timer below on, a rollback lasts only until the next check, which
 brings the newest image back and reboots into it; turn the timer off first to
-stay on the older image.
+stay on the older image. [stateguard](#undo) does undo changes to data: it keeps
+`/var` and home directories as each image left them, and can put files back.
 
 The default tags (`kde`, `gnome`, ...) moved from Fedora 44 to Fedora 45, so a
 machine that followed one is taken to Fedora 45 by its next `bootc upgrade`.
@@ -364,9 +367,15 @@ sudo systemctl enable --now bootc-fetch-apply-updates.timer
 
 With it off, an update comes only from `bootc upgrade`, as above.
 
+A virtual machine installed with `bootc install to-disk` from an older image needs
+`sudo systemctl mask boot.automount` and a reboot once, because no update can reach
+it: systemd's automount hides `/boot` when the update is to be applied.
+
 A failed update rolls back by itself. The new image gets three boot attempts,
 and if it does not come up healthy the machine returns to the previous image and
-never boots the bad one again; see [bootguard](bootguard/README.md). An image its
+never boots the bad one again; see [bootguard](bootguard/README.md). An image
+from before bootguard was renamed from `agenticlinux-bootguard` hands over to this
+one by itself; the image keeps the former name working for that. An image its
 preflight rejects is discarded at shutdown, after the timer has asked for the
 reboot, so the machine restarts into the image it already runs. While the
 variant's tag still serves a rejected image, each check stages it again and
@@ -385,6 +394,37 @@ sudo bootc switch docker.io/ericcurtin044/agenticlinux:kde-45.YYYYMMDD.N
 
 A pinned machine receives no new images: that tag is written once, by the build
 it names, and only moves if that same build is run again from the start.
+
+## Undo
+
+An agent can delete a project or rewrite a file, and an image rollback does not
+touch `/var` or `/home`.
+[stateguard](stateguard/README.md) keeps a numbered history of both, with a
+root-owned store that a process running as you cannot read or delete. It is on by
+default and takes a checkpoint when the machine moves from one bootc deployment to
+another (an update, `bootc switch` or a rollback), holding your data as the
+outgoing image left it. Nothing is recorded in between unless you ask. A revision
+is kept as long as `bootc` keeps its image, and `stateguard log` names that image,
+so after `bootc rollback` you can restore the matching revision; nothing is
+restored by itself.
+
+```sh
+stateguard run -- my-agent ...   # checkpoint this tree, run, checkpoint: note the revision
+stateguard log                   # revisions, newest first
+stateguard diff 12 13            # what revision 13 changed
+stateguard undo 13               # revert that; paths changed again since are reported
+stateguard restore 12 ~/project  # or put a whole tree back as it was at revision 12
+stateguard status                # what is covered, and what is not
+```
+
+Covered by default: every human user's home directory and `/var`, including Docker
+named volumes. Not covered: caches, trash, `/tmp`, `/var/tmp`, logs, crash dumps,
+container image and layer storage, virtual machine disk images, sockets and devices,
+and a home that is a shared or network mount (such as a VM's home shared from its
+host). Another filesystem mounted inside them is not covered. On the default xfs a checkpoint clones files instead of copying them. The
+oldest history is dropped when what only it keeps passes 10% of the disk, or when
+free space gets low. See [stateguard](stateguard/README.md) for the limits: it is not a
+backup, it does not stop root, and it cannot undo what happened outside the disk.
 
 ## 16k kernels
 

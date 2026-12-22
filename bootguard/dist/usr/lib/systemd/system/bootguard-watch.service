@@ -1,5 +1,5 @@
 [Unit]
-Description=AgenticLinux boot guard: trial boot watchdog
+Description=Boot guard: trial boot watchdog
 DefaultDependencies=no
 # Survive systemd isolating emergency.target.
 IgnoreOnIsolate=yes
@@ -8,5 +8,5 @@ IgnoreOnIsolate=yes
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/agenticlinux-bootguard watch
+ExecStart=/usr/bin/bootguard watch
 KillMode=process

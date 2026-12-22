@@ -1,0 +1,13 @@
+[Unit]
+Description=stateguard: undo for /var and home directories
+Requires=stateguard.socket
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/stateguard serve
+# The store: readable by root only, so that processes running as a user cannot
+# delete the history that undoes their changes.
+StateDirectory=stateguard
+StateDirectoryMode=0700
+NoNewPrivileges=yes

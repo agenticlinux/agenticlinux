@@ -1,5 +1,5 @@
 [Unit]
-Description=AgenticLinux boot guard: assess trial boot
+Description=Boot guard: assess trial boot
 DefaultDependencies=no
 # ostree, or bootc's composefs backend (which has no /run/ostree-booted)
 ConditionPathExists=|/run/ostree-booted
@@ -15,7 +15,7 @@ Before=sysinit.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/agenticlinux-bootguard boot
+ExecStart=/usr/bin/bootguard boot
 TimeoutStartSec=120
 
 [Install]

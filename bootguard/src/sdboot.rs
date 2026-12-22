@@ -5,17 +5,31 @@
 //! policy denies `systemd-bless-boot.service` (init_t) renames on the FAT ESP.
 
 use crate::bootc::Deployment;
+use crate::paths::{self, abs};
 use crate::sys::{self, BootRw};
 use std::path::{Path, PathBuf};
 
-pub const ENTRIES: &str = "/boot/loader/entries";
-pub const STAGED: &str = "/boot/loader/entries.staged";
-const STAGED_FLAG: &str = "/run/composefs/staged-deployment";
-const EFIVARS: &str = "/sys/firmware/efi/efivars";
+fn entries() -> String {
+    abs("/boot/loader/entries")
+}
+fn staged_dir() -> String {
+    abs("/boot/loader/entries.staged")
+}
+fn staged_flag() -> String {
+    abs("/run/composefs/staged-deployment")
+}
+fn staged_mnt() -> String {
+    format!("{}/staged", paths::run_dir())
+}
 const LOADER_GUID: &str = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 const FEATURE_BOOT_COUNTING: u64 = 1 << 4;
-const TRIAL: &str = "/var/lib/agenticlinux-bootguard/trial";
-const STAGED_MNT: &str = "/run/agenticlinux-bootguard/staged";
+
+/// The trial record. With a former name it stays where that binary reads and clears
+/// it: two copies would drift apart.
+fn trial_file() -> String {
+    let dir = paths::state_dirs().pop().unwrap_or_default();
+    format!("{dir}/trial")
+}
 
 /// `(tries left, tries done)` from `name+3-1.conf`; `name+3.conf` has 0 done.
 pub fn parse_counter(file: &str) -> Option<(u32, u32)> {
@@ -43,12 +57,12 @@ pub fn with_tries(file: &str, left: u32, done: Option<u32>) -> String {
 
 /// UTF-16LE string from an EFI variable (4 attribute bytes first).
 pub fn efivar_string(raw: &[u8]) -> Option<String> {
-    let units: Vec<u16> = raw.get(4..)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0).collect();
+    let units: Vec<u16> = raw.get(4..)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
     String::from_utf16(&units).ok()
 }
 
 fn efivar(name: &str) -> Option<Vec<u8>> {
-    std::fs::read(format!("{EFIVARS}/{name}-{LOADER_GUID}")).ok()
+    std::fs::read(abs(&format!("/sys/firmware/efi/efivars/{name}-{LOADER_GUID}"))).ok()
 }
 
 /// The composefs id an entry boots: `options ... composefs=?<id> ...`.
@@ -77,7 +91,7 @@ pub fn selected() -> Option<(String, u32)> {
 
 /// `selected`, if its entry still has the counter (it is not blessed yet).
 pub fn pending() -> Option<(String, u32)> {
-    selected().filter(|(file, _)| Path::new(ENTRIES).join(file).exists())
+    selected().filter(|(file, _)| Path::new(&entries()).join(file).exists())
 }
 
 /// File name of the entry in `dir` that boots composefs deployment `verity`.
@@ -114,55 +128,56 @@ pub fn parse_trial(text: &str) -> Option<(String, String)> {
 }
 
 pub fn load_trial() -> Option<(String, String)> {
-    parse_trial(&std::fs::read_to_string(TRIAL).ok()?)
+    parse_trial(&std::fs::read_to_string(trial_file()).ok()?)
 }
 
 pub fn clear_trial() -> Result<(), String> {
-    sys::remove_if_exists(TRIAL).map(|_| ())
+    sys::remove_if_exists(&trial_file()).map(|_| ())
 }
 
 fn save_trial(target: &str, verity: &str) -> Result<(), String> {
     if !sys::is_safe_id(target) || !sys::is_safe_id(verity) {
         return Err(format!("unexpected deployment id {target:?} / {verity:?}"));
     }
-    let tmp = format!("{TRIAL}.tmp");
-    std::fs::create_dir_all(Path::new(TRIAL).parent().unwrap_or(Path::new("/")))
+    let (file, tmp) = (trial_file(), format!("{}.tmp", trial_file()));
+    std::fs::create_dir_all(Path::new(&file).parent().unwrap_or(Path::new("/")))
         .and_then(|()| std::fs::write(&tmp, format!("target={target}\nverity={verity}\n")))
-        .and_then(|()| std::fs::rename(&tmp, TRIAL))
-        .map_err(|e| format!("write {TRIAL}: {e}"))
+        .and_then(|()| std::fs::rename(&tmp, &file))
+        .map_err(|e| format!("write {file}: {e}"))
 }
 
 /// Give the staged entry `attempts` boot tries; bootc's finalize installs it.
 pub fn arm(staged: &Deployment, attempts: u32) -> Result<(), String> {
     setup()?; // a counter systemd-boot cannot decrement would never roll back
     let verity = staged.verity.as_deref().ok_or("staged deployment has no composefs id")?;
-    let file = find_entry(STAGED, verity)?.ok_or_else(|| format!("no staged boot entry for {verity}"))?;
+    let file = find_entry(&staged_dir(), verity)?.ok_or_else(|| format!("no staged boot entry for {verity}"))?;
     save_trial(&staged.digest, verity)?;
-    rename(STAGED, &file, &with_tries(&file, attempts, None))
+    rename(&staged_dir(), &file, &with_tries(&file, attempts, None))
 }
 
 /// Strip the counter from the entry we booted: the trial succeeded.
 pub fn bless() -> Result<(), String> {
-    pending().map_or(Ok(()), |(file, _)| rename(ENTRIES, &file, &base_name(&file)))
+    pending().map_or(Ok(()), |(file, _)| rename(&entries(), &file, &base_name(&file)))
 }
 
 /// Mark deployment `verity`'s entry bad (0 tries left) so it is never the
 /// default. `Ok(false)` if it has no entry.
 pub fn mark_bad(verity: &str) -> Result<bool, String> {
-    let Some(file) = find_entry(ENTRIES, verity)? else { return Ok(false) };
+    let Some(file) = find_entry(&entries(), verity)? else { return Ok(false) };
     match parse_counter(&file) {
         Some((0, _)) => Ok(true),
-        c => rename(ENTRIES, &file, &with_tries(&file, 0, c.map(|(_, done)| done))).map(|()| true),
+        c => rename(&entries(), &file, &with_tries(&file, 0, c.map(|(_, done)| done))).map(|()| true),
     }
 }
 
 /// Drop the staged deployment so bootc's finalize has nothing to do.
 /// Returns whether one was staged.
 pub fn unstage() -> Result<bool, String> {
-    let was = sys::remove_if_exists(STAGED_FLAG)?;
-    if Path::new(STAGED).exists() {
+    let was = sys::remove_if_exists(&staged_flag())?;
+    let dir = staged_dir();
+    if Path::new(&dir).exists() {
         let _rw = BootRw::acquire()?;
-        std::fs::remove_dir_all(STAGED).map_err(|e| format!("remove {STAGED}: {e}"))?;
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("remove {dir}: {e}"))?;
         unsafe { libc::sync() };
     }
     Ok(was)
@@ -176,13 +191,14 @@ impl StagedTree {
         if verity.is_empty() || !verity.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(format!("unexpected composefs id {verity:?}"));
         }
-        std::fs::create_dir_all(STAGED_MNT).map_err(|e| format!("create {STAGED_MNT}: {e}"))?;
+        let mnt = staged_mnt();
+        std::fs::create_dir_all(&mnt).map_err(|e| format!("create {mnt}: {e}"))?;
         let image = format!("/sysroot/composefs/images/{verity}");
-        let ok = sys::status_ok("mount.composefs", &[&image, STAGED_MNT, "-o", "basedir=/sysroot/composefs/objects"]);
+        let ok = sys::status_ok("mount.composefs", &[&image, &mnt, "-o", "basedir=/sysroot/composefs/objects"]);
         if !ok {
             return Err(format!("cannot mount the staged image {image}"));
         }
-        Ok(StagedTree(PathBuf::from(STAGED_MNT)))
+        Ok(StagedTree(PathBuf::from(mnt)))
     }
 
     pub fn path(&self) -> &Path {
@@ -192,7 +208,7 @@ impl StagedTree {
 
 impl Drop for StagedTree {
     fn drop(&mut self) {
-        let _ = sys::status_ok("umount", &[STAGED_MNT]);
+        let _ = sys::status_ok("umount", &[&staged_mnt()]);
     }
 }
 
@@ -259,5 +275,64 @@ mod tests {
         assert_eq!(parse_trial("target=sha256:aa\nverity=bb\n"), Some(("sha256:aa".into(), "bb".into())));
         assert_eq!(parse_trial("target=x\n"), None);
         assert_eq!(parse_trial(""), None);
+    }
+
+    fn efivar_raw(attr: &[u8], payload: Vec<u8>) -> Vec<u8> {
+        [attr.to_vec(), payload].concat()
+    }
+
+    /// A systemd-boot that counts boots and booted entry `file`.
+    fn booted_counted_entry(root: &paths::TestRoot, file: &str, verity: &str) {
+        let uni: Vec<u8> = format!("\\loader\\entries\\{file}").encode_utf16().flat_map(|u| u.to_le_bytes()).chain([0, 0]).collect();
+        let dir = "/sys/firmware/efi/efivars";
+        root.put(&format!("{dir}/LoaderBootCountPath-{LOADER_GUID}"), efivar_raw(&[7, 0, 0, 0], uni));
+        root.put(&format!("{dir}/LoaderFeatures-{LOADER_GUID}"), efivar_raw(&[7, 0, 0, 0], FEATURE_BOOT_COUNTING.to_le_bytes().to_vec()));
+        root.put(&format!("/boot/loader/entries/{file}"), format!("title t\noptions rw composefs=?{verity}\n"));
+    }
+
+    fn booted(digest: &str, verity: &str) -> Deployment {
+        Deployment { digest: digest.into(), verity: Some(verity.into()), loader: Some("systemd".into()), ..Default::default() }
+    }
+
+    #[test]
+    fn trial_armed_by_the_former_binary_is_found_and_confirmed() {
+        use crate::backend::Backend;
+        use crate::state::{assess, Assessment};
+        let root = paths::TestRoot::new("sd-old-trial");
+        paths::set_legacy(Some("agenticlinux-bootguard".into()));
+        root.put("/var/lib/agenticlinux-bootguard/trial", "target=sha256:bb\nverity=bb\n");
+        booted_counted_entry(&root, "a+2-1.conf", "bb");
+        let now = booted("sha256:bb", "bb");
+        let (counter, target) = Backend::SdBoot.trial(&now).unwrap();
+        assert_eq!((counter, target.as_deref()), (Some(2), Some("sha256:bb")));
+        assert_eq!(assess(counter, target.as_deref(), "sha256:bb"), Assessment::TrialInProgress);
+        // A booted image other than the recorded target means the trial failed.
+        let (counter, target) = Backend::SdBoot.trial(&booted("sha256:aa", "aa")).unwrap();
+        assert_eq!(assess(counter, target.as_deref(), "sha256:aa"), Assessment::FellBack { target: "sha256:bb".into() });
+        Backend::SdBoot.confirm().unwrap();
+        assert!(!root.path("/var/lib/agenticlinux-bootguard/trial").exists(), "the record is cleared where the former binary keeps it");
+        assert!(root.path("/boot/loader/entries/a.conf").exists() && !root.path("/boot/loader/entries/a+2-1.conf").exists());
+    }
+
+    #[test]
+    fn without_a_former_name_its_trial_record_is_not_read() {
+        let root = paths::TestRoot::new("sd-no-legacy");
+        root.put("/var/lib/agenticlinux-bootguard/trial", "target=sha256:bb\nverity=bb\n");
+        assert_eq!(load_trial(), None);
+        root.put("/var/lib/bootguard/trial", "target=sha256:cc\nverity=cc\n");
+        assert_eq!(load_trial(), Some(("sha256:cc".into(), "cc".into())));
+    }
+
+    #[test]
+    fn arming_leaves_a_record_where_the_former_binary_will_look() {
+        let root = paths::TestRoot::new("sd-arm");
+        paths::set_legacy(Some("agenticlinux-bootguard".into()));
+        booted_counted_entry(&root, "a.conf", "aa");
+        root.put("/boot/loader/entries.staged/n.conf", "title n\noptions rw composefs=?cc\n");
+        arm(&booted("sha256:cc", "cc"), 3).unwrap();
+        assert!(root.path("/boot/loader/entries.staged/n+3.conf").exists());
+        assert_eq!(root.get("/var/lib/agenticlinux-bootguard/trial").as_deref(), Some("target=sha256:cc\nverity=cc\n"));
+        assert!(!root.path("/var/lib/bootguard/trial").exists());
+        assert_eq!(load_trial(), Some(("sha256:cc".into(), "cc".into())));
     }
 }
