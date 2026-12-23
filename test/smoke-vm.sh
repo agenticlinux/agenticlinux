@@ -95,9 +95,8 @@ else
   modprobe qemu_fw_cfg || true
   inference=$(cat /sys/firmware/qemu_fw_cfg/by_name/opt/agenticlinux/inference/raw 2>/dev/null || echo 1)
   systemctl start multi-user.target network-online.target
-  # /boot is an idle-unmounting automount that bootc itself cannot retrigger
-  # (bootc-dev/bootc#2402); any other access remounts it
-  ls /boot >/dev/null
+  # The image masks it: bootc and the bootguard arm step cannot use /boot under it
+  if systemctl is-active boot.automount; then false; fi
   # multi-user.target starts without error when docker.service failed, and
   # dockerd has failed to start at boot (Restart=always, but only three tries
   # in 60 s) and left the service and its socket failed for good: the socket
@@ -183,7 +182,7 @@ while read -r bin entry exe; do
     exit 1
   fi
 done <<EOF
-opencode-desktop     ai.opencode.desktop   lib/opencode-desktop/ai.opencode
+opencode-desktop     ai.opencode.desktop   bin/opencode-desktop
 goose-desktop        Goose                 lib/Goose/Goose
 google-chrome-stable google-chrome         lib/google-chrome/chrome
 codexbar-linux       com.steipete.CodexBar bin/codexbar-linux
@@ -315,6 +314,27 @@ if [ "$inference" != 0 ]; then
   done
 fi
 
+# stateguard: its units are up, a user can undo a deletion and cannot reach the
+# root-owned store. Needs the real systemd, so not in a container.
+if ! systemd-detect-virt -cq; then
+  systemctl is-enabled stateguard.socket stateguard-deployment.service stateguard-deployment-sync.service
+  systemctl is-active stateguard.socket stateguard-deployment.service
+  if systemctl is-enabled stateguard-checkpoint.timer; then false; fi
+  as_test 'echo precious > ~/stateguard-smoke.txt && stateguard checkpoint -m smoke'
+  # The check after boot can record a revision of the home between the checkpoint
+  # and the undo, so undo the revision the checkpoint reported, not the newest
+  wrecked=$(as_test 'rm ~/stateguard-smoke.txt && stateguard checkpoint -m wrecked --json')
+  [[ $wrecked =~ \"revision\":\ ([0-9]+) ]] || { echo "the wrecked checkpoint recorded no revision" >&2; false; }
+  systemctl is-active stateguard.service
+  # the service could ask bootc which deployment the revision belongs to
+  [[ $(as_test 'stateguard log') == *' deployment '* ]]
+  as_test "stateguard undo ${BASH_REMATCH[1]}"
+  test "$(cat /home/test/stateguard-smoke.txt)" = precious
+  if as_test 'ls /var/lib/stateguard'; then false; fi
+  if as_test 'rm -rf /var/lib/stateguard'; then false; fi
+  test -d /var/lib/stateguard
+fi
+
 # /tmp and /var/tmp are one directory on disk, which nothing empties at
 # shutdown the way a tmpfs is: agenticlinux-clean-var-tmp.service does, in its
 # ExecStop, which stopping the unit runs. Last, because it also removes the
@@ -324,8 +344,9 @@ if ! systemd-detect-virt -cq; then
   unit=agenticlinux-clean-var-tmp.service
   systemctl is-enabled "$unit"
   systemctl is-active "$unit"
-  # Stops after the bootguard arm step, whose bootc writes to /tmp
-  [[ " $(systemctl show -p Before --value "$unit") " == *" agenticlinux-bootguard-arm.service "* ]]
+  # Stops after the bootguard arm step and stateguard's checkpoint: their bootc writes to /tmp
+  [[ " $(systemctl show -p Before --value "$unit") " == *" bootguard-arm.service "* ]]
+  [[ " $(systemctl show -p Before --value "$unit") " == *" stateguard-deployment.service "* ]]
   mkdir -p /var/tmp/clean-test/sub
   touch /var/tmp/clean-test/sub/file /var/tmp/.clean-test-dotfile /tmp/clean-test-file
   ln -s /nonexistent /var/tmp/clean-test/link

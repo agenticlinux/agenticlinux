@@ -1,0 +1,23 @@
+[Unit]
+Description=stateguard: checkpoint when leaving a bootc deployment
+DefaultDependencies=no
+RequiresMountsFor=/var
+# Started early and after the finalizers, so ExecStop runs once writers have stopped
+# and before them. Without Conflicts= systemd never stops this unit.
+After=local-fs.target ostree-finalize-staged.service bootc-finalize-staged.service
+Before=basic.target final.target
+Conflicts=final.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+# Takes a checkpoint only if the next boot starts another deployment, and gives
+# up after deployments.shutdown_timeout; TimeoutStopSec is the backstop.
+ExecStop=/usr/bin/stateguard deployment shutdown
+TimeoutStopSec=150
+StateDirectory=stateguard
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=basic.target

@@ -1,0 +1,9 @@
+f 755 usr/bin/stateguard
+f 644 usr/lib/stateguard/config.toml
+f 644 usr/lib/systemd/system/stateguard-checkpoint.service
+f 644 usr/lib/systemd/system/stateguard-checkpoint.timer
+f 644 usr/lib/systemd/system/stateguard-deployment-sync.service
+f 644 usr/lib/systemd/system/stateguard-deployment.service
+f 644 usr/lib/systemd/system/stateguard.service
+f 644 usr/lib/systemd/system/stateguard.socket
+f 644 usr/lib/tmpfiles.d/stateguard.conf

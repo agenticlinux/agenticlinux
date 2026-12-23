@@ -46,16 +46,19 @@ COPY --from=kernel64k-build /out/ /
 
 FROM ${KERNEL} AS kernel
 
-# bootguard (automatic rollback of a failed update) is built on the variant's own
-# base, so it links against the distribution it runs on. cargo has its own
-# retries for crates.io. HOME is /tmp as in build.sh: /root is a dangling
-# symlink in these images, so cargo cannot use it.
+# Each is built on the variant's own base, to link against it, and installed with its
+# Makefile. HOME is /tmp as in build.sh: /root is a dangling symlink in these images.
 FROM ${BASE} AS bootguard
-RUN --mount=type=bind,source=dnf-install.sh,target=/dnf-install.sh /dnf-install.sh cargo
+RUN --mount=type=bind,source=dnf-install.sh,target=/dnf-install.sh /dnf-install.sh cargo make
 ENV HOME=/tmp CARGO_NET_RETRY=12
-COPY bootguard/Cargo.toml bootguard/Cargo.lock /src/
-COPY bootguard/src /src/src
-RUN cd /src && cargo test --locked && cargo build --release --locked
+COPY bootguard /src
+RUN cd /src && cargo test --locked && make build && make install DESTDIR=/out
+
+FROM ${BASE} AS stateguard
+RUN --mount=type=bind,source=dnf-install.sh,target=/dnf-install.sh /dnf-install.sh cargo make acl attr
+ENV HOME=/tmp CARGO_NET_RETRY=12
+COPY stateguard /src
+RUN cd /src && cargo test --locked && make build && make install DESTDIR=/out
 
 # nvkectl, the CLI of NVIDIA Kubernetes Engine: upstream publishes no binary,
 # so this builds the newest release tag (NVKE_VERSION pins one), static, for
@@ -81,15 +84,20 @@ COPY packages.txt build.sh /tmp/
 # mounted, not copied: the kernel RPMs would stay in a layer
 RUN --mount=type=bind,from=kernel,target=/run/kernel VARIANT="$VARIANT" REPO_URL="$REPO_URL" /tmp/build.sh
 
-COPY --from=bootguard /src/target/release/agenticlinux-bootguard /usr/bin/agenticlinux-bootguard
+COPY --from=bootguard /out/ /
+COPY --from=stateguard /out/ /
 COPY --from=nvkectl /src/cli/bin/nvkectl /usr/bin/nvkectl
-COPY bootguard/dist /
 # vmmbox's mount point for a macOS home; the root is read-only, so it is a
 # symlink into /var, as /home is
 RUN ln -s var/Users /Users
-RUN systemctl enable agenticlinux-bootguard-boot.service \
-                     agenticlinux-bootguard-check.service \
-                     agenticlinux-bootguard-arm.service
+# Earlier images' bootguard arms this update and wants /usr/bin/agenticlinux-bootguard:
+# see bootguard/README.md, "Upgrading from the former name".
+RUN systemctl enable bootguard-boot.service \
+                     bootguard-check.service \
+                     bootguard-arm.service \
+                     stateguard.socket \
+                     stateguard-deployment.service \
+                     stateguard-deployment-sync.service
 
 RUN bootc container lint
 

@@ -139,10 +139,8 @@ impl Backend {
         match self {
             Backend::Grub => {
                 let env = grub::read_env()?;
-                let mut v: Vec<String> = [grub::V_COUNTER, grub::V_TARGET, grub::V_FALLBACK]
-                    .iter()
-                    .map(|k| format!("{k}: {}", env.get(k).unwrap_or("-")))
-                    .collect();
+                let mut v: Vec<String> =
+                    [grub::V_COUNTER, grub::V_TARGET, grub::V_FALLBACK].iter().map(|k| format!("{k}: {}", env.get(k).unwrap_or("-"))).collect();
                 v.push(format!("grub snippet installed: {}", grub::snippet_present()));
                 Ok(v)
             }

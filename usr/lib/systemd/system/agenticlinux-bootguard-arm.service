@@ -1,0 +1,10 @@
+[Unit]
+Description=Former name of bootguard-arm.service (does nothing)
+# Should an earlier image's .requires link survive in /etc, this keeps it from
+# stopping the finalizer; bootguard-arm.service does the work.
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true

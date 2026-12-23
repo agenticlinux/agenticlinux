@@ -1,0 +1,107 @@
+name: stateguard
+
+# Checks, distribution builds and tests on real filesystems; the steps are
+# scripts in stateguard/ci. It never publishes.
+
+on:
+  pull_request:
+    paths:
+      - stateguard/**
+      - .github/workflows/stateguard.yml
+  push:
+    branches: [main]
+    paths:
+      - stateguard/**
+      - .github/workflows/stateguard.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stateguard-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: stateguard
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: stateguard
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: shellcheck the CI scripts
+        run: shellcheck ci/*.sh
+      - name: Licences
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: stateguard/Cargo.toml
+          command: check licenses
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: stateguard
+      - run: cargo test --locked
+      - name: Install into a DESTDIR and check the file list
+        run: ci/check-install.sh
+
+  # Each distribution's own Rust, where it is new enough: the evidence that
+  # other distributions can build and run it.
+  distros:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - quay.io/fedora/fedora:44
+          - quay.io/centos/centos:stream10
+          - debian:stable
+          - ubuntu:26.04
+          - opensuse/tumbleweed
+          - archlinux:latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: ci/distro-test.sh ${{ matrix.image }}
+
+  # The whole suite on real filesystems made on loop devices, as root, so the
+  # multi-user service tests run too. Reflink is required on xfs and btrfs.
+  filesystems:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: stateguard
+      - name: Install filesystem tools
+        working-directory: .
+        run: .github/apt-install.sh xfsprogs btrfs-progs acl attr
+      - name: Test on xfs, btrfs and ext4
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "CARGO_HOME=$CARGO_HOME" "RUSTUP_HOME=$RUSTUP_HOME" "CARGO_TARGET_DIR=$PWD/target" ci/test-filesystems.sh

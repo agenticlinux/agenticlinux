@@ -5,6 +5,7 @@ mod bootc;
 mod config;
 mod grub;
 mod grubenv;
+mod paths;
 mod preflight;
 mod sdboot;
 mod state;
@@ -18,40 +19,55 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use sys::Res;
 
-const TOOL: &str = "/usr/bin/agenticlinux-bootguard";
-const MOTD: &str = "/etc/motd.d/agenticlinux-bootguard";
-const WATCHDOG: &str = "agenticlinux-bootguard-watch.service";
+const WATCHDOG: &str = "bootguard-watch.service";
 
 fn run_file(name: &str) -> String {
-    format!("/run/agenticlinux-bootguard/{name}")
-}
-fn state_file(name: &str) -> String {
-    format!("/var/lib/agenticlinux-bootguard/{name}")
+    format!("{}/{name}", paths::run_dir())
 }
 
 // ---- records and notices -------------------------------------------------
 
+/// Append a line to `file` in every state directory (ours and, if there is one,
+/// the former name's, which an older image's binary reads after a rollback).
 fn record(file: &str, line: &str) {
     use std::io::Write;
-    let path = state_file(file);
-    let r = std::fs::create_dir_all(state_file(""))
-        .and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&path))
-        .and_then(|mut f| writeln!(f, "{line}"));
-    if let Err(e) = r {
-        warn!("cannot write {path}: {e}"); // a lost record only means a re-trial
+    for dir in paths::state_dirs() {
+        let path = format!("{dir}/{file}");
+        let r = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&path))
+            .and_then(|mut f| writeln!(f, "{line}"));
+        if let Err(e) = r {
+            warn!("cannot write {path}: {e}"); // a lost record only means a re-trial
+        }
     }
 }
 
+/// Digests rejected by this tool or by the former binary.
 fn rejected_digests() -> Vec<String> {
-    let t = std::fs::read_to_string(state_file("rejected")).unwrap_or_default();
-    t.lines().filter_map(|l| l.split_whitespace().next().map(String::from)).collect()
+    let mut v = Vec::new();
+    for dir in paths::state_dirs() {
+        let t = std::fs::read_to_string(format!("{dir}/rejected")).unwrap_or_default();
+        v.extend(t.lines().filter_map(|l| l.split_whitespace().next().map(String::from)));
+    }
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|d| seen.insert(d.clone()));
+    v
 }
 
 fn notify(msg: &str) {
-    let _ = std::fs::create_dir_all("/etc/motd.d");
-    let _ = std::fs::write(MOTD, format!("{msg}\n"));
+    let motd = paths::motd_files().swap_remove(0);
+    if let Some(dir) = Path::new(&motd).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&motd, format!("{msg}\n"));
     record("last-event.txt", msg);
     warn!("{msg}");
+}
+
+fn clear_notices() {
+    for f in paths::motd_files() {
+        let _ = std::fs::remove_file(f);
+    }
 }
 
 fn reject(digest: &str, reason: &str, applied: bool) {
@@ -67,7 +83,8 @@ fn reject(digest: &str, reason: &str, applied: bool) {
 
 /// Run preflight on a staged deployment; returns the fatal messages.
 fn check_staged(b: Backend, dep: &bootc::Deployment, log: &dyn Fn(&preflight::Finding)) -> Result<Vec<String>, String> {
-    let findings = b.with_staged_tree(dep, |tree, etc| preflight::run(tree, TOOL, etc))?;
+    let tools = paths::tools();
+    let findings = b.with_staged_tree(dep, |tree, etc| preflight::run(tree, &tools, etc))?;
     findings.iter().for_each(log);
     Ok(findings.into_iter().filter(|f| f.fatal).map(|f| f.msg).collect())
 }
@@ -247,7 +264,8 @@ fn scripts_in(bases: &[&Path], sub: &str) -> Result<Vec<PathBuf>, String> {
 }
 
 fn collect_scripts(sub: &str) -> Result<Vec<PathBuf>, String> {
-    scripts_in(&[Path::new("/usr/lib/agenticlinux-bootguard"), Path::new("/etc/agenticlinux-bootguard")], sub)
+    let bases = paths::bases();
+    scripts_in(&bases.iter().map(Path::new).collect::<Vec<_>>(), sub)
 }
 
 /// Like `collect_scripts`, for scripts that are not required: log and skip.
@@ -312,7 +330,7 @@ fn confirm(t: &Trial, cfg: &Config) -> Res<()> {
     // Retry: a trial left armed could later roll back a healthy deployment.
     sys::retry(|| t.backend.confirm())?;
     info!("health checks passed; confirmed {}", t.booted.digest);
-    let _ = std::fs::remove_file(MOTD);
+    clear_notices();
     end_watchdog()?;
     run_hooks("green.d", cfg);
     Ok(())
@@ -406,7 +424,7 @@ fn cmd_clear() -> Res<()> {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: agenticlinux-bootguard <command>\n\
+        "usage: bootguard <command>\n\
          \n  boot       (early boot) set up boot counting, assess trial state\
          \n  arm        (shutdown) preflight the staged image and start a trial\
          \n  check      (after multi-user) run health checks for a trial boot\
@@ -420,6 +438,7 @@ fn usage() -> ! {
 }
 
 fn main() {
+    paths::set_legacy(config::vendor_legacy_name());
     let cmd = std::env::args().nth(1).unwrap_or_default();
     let r: Res<()> = match cmd.as_str() {
         "boot" => cmd_boot(),
@@ -434,7 +453,7 @@ fn main() {
         _ => usage(),
     };
     if let Err(e) = r {
-        eprintln!("agenticlinux-bootguard: {cmd}: error: {e}");
+        eprintln!("bootguard: {cmd}: error: {e}");
         std::process::exit(1);
     }
 }
@@ -466,5 +485,90 @@ mod tests {
         std::fs::write(vendor.join("file"), "").unwrap();
         assert!(scripts_in(&[&vendor], "file").is_err(), "not a directory is an error");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    fn names(v: Vec<PathBuf>, root: &paths::TestRoot) -> Vec<String> {
+        let base = root.path("/");
+        v.iter().map(|p| p.strip_prefix(&base).unwrap().display().to_string()).collect()
+    }
+
+    #[test]
+    fn scripts_of_the_former_name_keep_working_with_the_documented_priority() {
+        let root = paths::TestRoot::new("scripts");
+        let d = "check/required.d";
+        // lowest to highest: /usr/lib/old, /usr/lib/bootguard, /etc/old, /etc/bootguard
+        root.put_exec(&format!("/usr/lib/old/{d}/10-vendor-old"));
+        root.put_exec(&format!("/usr/lib/old/{d}/20-same"));
+        root.put_exec(&format!("/usr/lib/bootguard/{d}/20-same"));
+        root.put_exec(&format!("/etc/old/{d}/30-admin-old"));
+        root.put_exec(&format!("/etc/old/{d}/40-masked-by-new-etc"));
+        root.put(&format!("/etc/bootguard/{d}/40-masked-by-new-etc"), "#!/bin/sh\n");
+        root.put(&format!("/etc/old/{d}/50-masks-vendor"), "#!/bin/sh\n");
+        root.put_exec(&format!("/usr/lib/bootguard/{d}/50-masks-vendor"));
+        root.put(&format!("/etc/old/{d}/60-unmasked-by-new-etc"), "#!/bin/sh\n");
+        root.put_exec(&format!("/etc/bootguard/{d}/60-unmasked-by-new-etc"));
+
+        let plain = names(collect_scripts(d).unwrap(), &root);
+        let ours = [
+            format!("usr/lib/bootguard/{d}/20-same"),
+            format!("usr/lib/bootguard/{d}/50-masks-vendor"),
+            format!("etc/bootguard/{d}/60-unmasked-by-new-etc"),
+        ];
+        assert_eq!(plain, ours, "no former name: nothing under old is read");
+
+        paths::set_legacy(Some("old".into()));
+        let got = names(collect_scripts(d).unwrap(), &root);
+        assert_eq!(
+            got,
+            [
+                format!("usr/lib/old/{d}/10-vendor-old"),
+                format!("usr/lib/bootguard/{d}/20-same"),
+                format!("etc/old/{d}/30-admin-old"),
+                format!("etc/bootguard/{d}/60-unmasked-by-new-etc"),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejected_digests_are_the_union_and_new_ones_reach_the_former_directory() {
+        let root = paths::TestRoot::new("rejected");
+        paths::set_legacy(Some("old".into()));
+        root.put("/var/lib/old/rejected", "sha256:aa 100 preflight failed\n");
+        root.put("/var/lib/bootguard/rejected", "sha256:bb 200 it never completed a boot\n");
+        assert_eq!(rejected_digests(), ["sha256:bb", "sha256:aa"]);
+
+        reject("sha256:cc", "health check failed", true);
+        reject("sha256:aa", "again", true); // already known to the former binary
+        for dir in ["/var/lib/bootguard", "/var/lib/old"] {
+            let text = root.get(&format!("{dir}/rejected")).unwrap();
+            assert_eq!(text.matches("sha256:cc 1").count(), 1, "{dir}: {text}");
+            assert_eq!(text.matches("sha256:aa").count(), usize::from(dir.ends_with("old")), "{dir}: {text}");
+            assert!(root.get(&format!("{dir}/last-event.txt")).unwrap().contains("sha256:aa was rejected and rolled back"), "{dir}");
+        }
+        assert_eq!(rejected_digests().len(), 3);
+        assert!(root.get("/etc/motd.d/bootguard").unwrap().contains("sha256:aa"));
+        assert!(!root.path("/etc/motd.d/old").exists());
+    }
+
+    #[test]
+    fn without_a_former_name_nothing_is_written_or_read_under_it() {
+        let root = paths::TestRoot::new("rejected-plain");
+        root.put("/var/lib/old/rejected", "sha256:aa 100 x\n");
+        assert!(rejected_digests().is_empty());
+        reject("sha256:cc", "x", false);
+        assert!(root.path("/var/lib/bootguard/rejected").exists());
+        assert!(!root.path("/var/lib/old/last-event.txt").exists());
+    }
+
+    #[test]
+    fn confirming_removes_the_notice_of_either_name() {
+        let root = paths::TestRoot::new("motd");
+        paths::set_legacy(Some("old".into()));
+        root.put("/etc/motd.d/bootguard", "new notice\n");
+        root.put("/etc/motd.d/old", "notice left by the former binary\n");
+        root.put("/etc/motd.d/other", "someone else's\n");
+        clear_notices();
+        assert!(!root.path("/etc/motd.d/bootguard").exists() && !root.path("/etc/motd.d/old").exists());
+        assert!(root.path("/etc/motd.d/other").exists());
     }
 }

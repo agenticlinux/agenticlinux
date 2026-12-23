@@ -1,0 +1,8 @@
+l 777 etc/systemd/system/systemd-bless-boot.service /dev/null
+f 755 usr/bin/bootguard
+f 644 usr/lib/bootc/kargs.d/30-bootguard.toml
+f 644 usr/lib/bootguard/bootguard.conf
+f 644 usr/lib/systemd/system/bootguard-arm.service
+f 644 usr/lib/systemd/system/bootguard-boot.service
+f 644 usr/lib/systemd/system/bootguard-check.service
+f 644 usr/lib/systemd/system/bootguard-watch.service
