@@ -1,6 +1,7 @@
 # stateguard
 
-Undo for the files that processes change under `/var` and in home directories.
+Undo for the files that processes change under `/var`. Home directories are not
+covered unless you turn that on (see [Home directories](#home-directories)).
 
 stateguard keeps a numbered, append-only history of revisions of the directory
 trees it protects. Any revision can be compared with the live tree, read, restored,
@@ -10,8 +11,8 @@ undone.
 
 It exists for machines where software you did not write, such as an AI coding
 agent, runs with your permissions. An operating system rollback (`bootc rollback`,
-snapshots of `/usr`) does not touch `/var` or `/home`, which is where a deleted
-project, an overwritten file or a wrecked configuration lives. stateguard covers that
+snapshots of `/usr`) does not touch `/var`, which is where a deleted
+database, an overwritten file or a wrecked volume lives. stateguard covers that
 part, on any Linux filesystem, including xfs and ext4, which have no snapshots.
 
 It is one Rust program plus a small socket-activated service, and it does not need a
@@ -19,7 +20,8 @@ particular distribution.
 
 ## One minute
 
-An agent is about to work on `~/project`. Wrap it (see
+An agent is about to work on `~/project` (in [user mode](#user-mode), or with
+[home directories](#home-directories) turned on). Wrap it (see
 [Automatic checkpoints](#automatic-checkpoints) for what happens without that):
 
 ```
@@ -120,7 +122,8 @@ Without root or without systemd, use [user mode](#user-mode).
 Options before or after the command: `--json` (machine-readable output), `--root DIR`
 (the protected tree to act on), `--user` and `--config FILE` (user mode). By default the
 tree is the one that contains the current directory (or the first path argument), and
-if you may use only one, that one. `REV` is a revision number, `head`, or `head~N`.
+if you may use only one, that one (but see [Home directories](#home-directories)). `REV` is
+a revision number, `head`, or `head~N`.
 Relative paths are relative to the current directory.
 
 | Command | What it does |
@@ -307,8 +310,8 @@ errors.
 | `[deployments] enabled` | `false` | Revisions follow bootc deployments. |
 | `[deployments] command` | `["bootc", "status", "--format=json"]` | What reports the deployments. |
 | `[deployments] shutdown_timeout` | 120 | Seconds the checkpoint at shutdown may take (the unit stops it at 150). |
-| `[homes] enabled` | `true` in the vendor file, `false` without it | Protect every human user's home directory, each as its owner's tree, except one on a shared or network filesystem (see below). |
-| `[homes] min_uid`, `max_uid` | 1000, 59999 | Users are taken from `/etc/passwd` with a uid in this range, a login shell and an existing home directory. Symlinks in the home path are resolved (`/home` is `/var/home` on bootc systems). |
+| `[homes] enabled` | `false` | Also protect every human user's home directory, each as its owner's tree, except one on a shared or network filesystem. See [Home directories](#home-directories). |
+| `[homes] min_uid`, `max_uid` | 1000, 59999 | Users are taken from `/etc/passwd` with a uid in this range, a login shell and an existing home directory. Symlinks in the home path are resolved (`/home` is `/var/home` on bootc systems). They also say whose homes other trees leave out. |
 | `[[root]] path, owner, exclude, store` | `/var`, owner 0 (vendor file) | A protected tree, its owner's uid, extra exclusion patterns, and optionally a store directory (to put the store on the same filesystem as the tree). A tree nested inside another has its own store and is left out of the outer one. |
 | `exclude` | built in, see below | Exclusion patterns; replaces the built-in list. |
 | `exclude_extra` | none | Patterns added to the list. |
@@ -333,10 +336,38 @@ virtual machine disk images (`/var/lib/libvirt/images`, `*.qcow2`, `*.vmdk`, `*.
 (`/var/lib/docker/volumes`) hold user data and are protected. Excluded paths are not
 protected. `status` counts everything that is not protected, by reason: excluded (with
 the pattern), special file, over the size limit, cannot be cloned, on another
-filesystem, protected by its own tree, unreadable, below the floor.
+filesystem, protected by its own tree, home directory, unreadable, below the floor.
 
-**Homes on shared or network filesystems.** A home directory found by `[homes]` is not
-protected when the home directory itself is on FUSE (this includes virtiofs and sshfs),
+### Home directories
+
+Home directories are **not covered** by default: `/home`, `/var/home`, `/root`,
+`/var/roothome`, and the home of root and of every human user in `/etc/passwd` (see
+`[homes] min_uid`) wherever it is. A tree that contains one, as `/var` does, records and
+changes nothing in it, whatever `[homes] enabled` says, also when reached through a
+symlink (`/home` on bootc systems) or when an older revision holds files there (`cat` and
+`restore --to DIR` still read those). The homes of system accounts, such as
+`/var/lib/postgresql`, stay covered. A command run from a home left out this way does not
+pick a tree by itself: give it `--root /var` or a path outside homes.
+
+To cover every human user's home, each as its owner's tree (root's stays uncovered):
+
+```toml
+# /etc/stateguard/config.d/homes.toml
+[homes]
+enabled = true
+```
+
+To cover one directory only, root's home included, name it as a `[[root]]` with its
+`owner`; it is covered whole. `[[root]]` entries replace the vendor file's, so repeat
+`/var` beside it.
+
+Earlier versions covered homes; their old histories stay under `/var/lib/stateguard`
+until root removes them, and meanwhile still take a share of `max_history_percent`. A
+bind mount of a home elsewhere under `/var` is still covered, and a restore or undo can
+change the metadata (not the content) of a file in a home that is hard-linked into `/var`.
+
+**Homes on shared or network filesystems.** With `[homes]` on, a home directory it finds
+is not protected when the home directory itself is on FUSE (this includes virtiofs and sshfs),
 9p, NFS, SMB, CIFS, Ceph or AFS, as statfs reports it. Such a filesystem is another
 machine's, usually cannot clone, and a checkpoint would copy all of it into the local
 store; a virtual machine whose home is its host's home is the usual case. Automatic
@@ -369,8 +400,9 @@ and capture method, so it is reported as not protected unless it is given its ow
 - **Effects outside the filesystem cannot be undone**: network requests, sent mail,
   processes started, changes to other machines, data in a database server.
 - **Excluded paths are not protected**, and neither are sockets, FIFOs and device nodes.
-- **A home on a shared or network filesystem is not protected by default** (FUSE, 9p,
-  NFS, SMB, CIFS, Ceph, AFS); an explicit `[[root]]` protects it.
+- **Home directories are not protected by default** (see [Home directories](#home-directories));
+  with `[homes]` on, one on a shared or network filesystem (FUSE, 9p, NFS, SMB, CIFS, Ceph,
+  AFS) still needs an explicit `[[root]]`.
 - **A path is looked at when it is scanned.** If a restore or undo finds that a path it is
   about to overwrite or remove changed since the state it started from, or was never
   recorded, it leaves that path and reports it. After an interrupted one, files named

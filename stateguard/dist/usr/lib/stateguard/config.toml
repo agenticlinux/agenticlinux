@@ -1,16 +1,18 @@
 # Vendor defaults. Do not edit: put overrides in /etc/stateguard/config.toml
 # or /etc/stateguard/config.d/*.toml (see README.md, "Configuration").
 
-# Each human user's home (from /etc/passwd: uid in range, a login shell) is a tree
-# owned by that user.
+# Home directories are not covered: the trees below leave out /home, /var/home, /root,
+# /var/roothome and the homes of root and of human users (from /etc/passwd: uid in range,
+# a login shell), though a [[root]] in one is covered. With enabled = true each human
+# user's home is also a tree owned by that user.
 [homes]
 # A home on FUSE (virtiofs), 9p, NFS, SMB, CIFS, Ceph or AFS is skipped unless it has its own [[root]].
-enabled = true
+enabled = false
 min_uid = 1000
 max_uid = 59999
 
-# /var is root's; homes under it have their own trees. Restoring Bootguard's records
-# would rewind its state without the bootloader's, so they are left out.
+# /var is root's. Restoring Bootguard's records would rewind its state without the
+# bootloader's, so they are left out.
 [[root]]
 path = "/var"
 owner = 0

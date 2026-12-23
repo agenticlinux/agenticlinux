@@ -2,7 +2,7 @@
 //! restore, undo, status, prune and verify.
 
 use crate::apply::{self, make_plan, Plan};
-use crate::config::{Config, Root};
+use crate::config::{in_home, Config, Root};
 use crate::deploy::Deployment;
 use crate::error::{Error, Kind as ErrKind, Result};
 use crate::failpoint;
@@ -643,6 +643,10 @@ impl Engine {
     }
 
     fn restore_inner(&self, ctx: &Ctx, rev: u64, filters: &[Vec<u8>], to: Option<&std::path::Path>, dry: bool) -> Result<ActionOut> {
+        if let Some(f) = filters.iter().find(|f| to.is_none() && self.root.leaves_out(f)) {
+            let why = in_home(&self.root.path.join(std::ffi::OsStr::from_bytes(f)));
+            return Err(Error::usage(format!("{why}; `--to DIR` extracts it elsewhere")));
+        }
         let mut out = self.action_out("restore", rev, dry);
         let target_full = {
             let _r = self.store.lock_read()?;
@@ -651,7 +655,7 @@ impl Engine {
         if let Some(dir) = to {
             return self.extract(ctx, &target_full, filters, dir, dry, out);
         }
-        let live = if dry {
+        let mut live = if dry {
             self.live_view(ctx, self.store.head()?, &mut Interner::default())?.1
         } else {
             let (cp, st) = self.checkpoint_with(ctx, &format!("before restore of revision {rev}"), false, &HashMap::new())?;
@@ -681,6 +685,11 @@ impl Engine {
                 }
             }
         }
+        // an older revision may hold homes: nothing is done to them
+        for state in [&mut live, &mut target] {
+            state.retain(|p, _| !self.root.leaves_out(p));
+        }
+        self.keep_home_parents(&mut target, &live);
         self.canonicalize(&mut target, &live);
         self.detach_orphan_links(&mut target, &live, &target_full);
         let plan = make_plan(&live, &target);
@@ -824,7 +833,8 @@ impl Engine {
         let mut out = self.action_out("undo", rev_n, dry);
         out.checkpoint_before = cp_before;
         // The change set, and what each path should be afterwards.
-        let changes = diff_states(&parent, &after);
+        let mut changes = diff_states(&parent, &after);
+        changes.retain(|c| !self.root.leaves_out(c.path));
         let mut target = live.clone();
         let mut conflicts = vec![];
         let mut skipped_dirs: Vec<Vec<u8>> = vec![];
@@ -877,6 +887,7 @@ impl Engine {
             }
             conflicts.push(ConflictRow { path: display_path(d), reason: "directory still holds files that are not part of this revision".into() });
         }
+        self.keep_home_parents(&mut target, &live);
         self.canonicalize(&mut target, &live);
         self.detach_orphan_links(&mut target, &live, &parent);
         let plan = make_plan(&live, &target);
@@ -888,6 +899,19 @@ impl Engine {
             self.run_plan(ctx, &format!("undo of revision {rev_n}"), &plan, &live, &target, &mut out)?;
         }
         Ok(out)
+    }
+
+    /// A directory above a left-out home cannot be removed, so no plan tries to.
+    fn keep_home_parents(&self, target: &mut State, live: &State) {
+        for home in self.root.homes.iter().filter(|h| h.symlink_metadata().is_ok()) {
+            let Ok(rel) = home.strip_prefix(&self.root.path) else { continue };
+            for dir in rel.ancestors().skip(1) {
+                let dir = dir.as_os_str().as_bytes();
+                if let Some(e) = live.get(dir) {
+                    target.entry(dir.to_vec()).or_insert_with(|| e.clone());
+                }
+            }
+        }
     }
 
     /// Where the primary of a hard link will not end up as `source` has it, the path gets
@@ -1310,7 +1334,7 @@ impl Engine {
                 child.extend_from_slice(&n);
                 let abs = self.root.path.join(std::ffi::OsStr::from_bytes(&child));
                 let abs = abs.as_os_str().as_encoded_bytes();
-                if st.st_dev != root_st.st_dev || excludes.matches(abs, &child).is_some() {
+                if st.st_dev != root_st.st_dev || excludes.matches(abs, &child).is_some() || self.root.leaves_out(&child) {
                     continue;
                 }
                 if sys::is_dir(&st) {

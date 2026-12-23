@@ -1,7 +1,7 @@
 //! Command line parsing and the commands themselves. The same code runs in
 //! the command line tool (user mode, or as root) and in the service's workers.
 
-use crate::config::{Config, Root, SkippedHome};
+use crate::config::{in_home, Config, Root, SkippedHome};
 use crate::engine::*;
 use crate::error::{Error, Kind, Result};
 use serde::Serialize;
@@ -131,6 +131,8 @@ pub fn parse(args: &[OsString]) -> Result<Parsed> {
     Ok(p)
 }
 
+const HOMES_OFF: &str = "home directories are not covered ([homes] enabled = false)";
+
 /// Everything a command needs to know about who is asking and where.
 pub struct Env {
     pub cwd: PathBuf,
@@ -209,12 +211,27 @@ impl Env {
     fn pick_root(&self, p: &Parsed, hint: Option<&Path>) -> Result<&Root> {
         if let Some(r) = &p.root {
             let abs = absolute(&self.cwd, r);
-            return self.root_containing(&abs).ok_or_else(|| self.not_inside(&abs));
+            let tree = self.root_containing(&abs).ok_or_else(|| self.not_inside(&abs))?;
+            // naming a home must not act on the tree around it
+            if self.below(&abs, &tree.path).is_some_and(|rel| tree.leaves_out(rel.as_os_str().as_bytes())) {
+                return Err(Error::not_found(in_home(&abs)));
+            }
+            return Ok(tree);
         }
         if let Some(h) = hint {
             // a path was named: it must be in a tree this caller may use
             return self.root_containing(h).ok_or_else(|| self.not_inside(h));
         }
+        let tree = self.default_root()?;
+        // standing in a home must not act on another tree unasked
+        if self.in_left_out_home(tree) {
+            let why = in_home(&self.cwd);
+            return Err(Error::not_found(format!("{why}; `--root {}` acts on that tree", tree.path.display())));
+        }
+        Ok(tree)
+    }
+
+    fn default_root(&self) -> Result<&Root> {
         if let Some(r) = self.root_containing(&self.cwd) {
             return Ok(r);
         }
@@ -224,12 +241,22 @@ impl Env {
         match self.roots.as_slice() {
             [only] => Ok(only),
             [] if !self.skipped.is_empty() => Err(Error::not_found(self.skipped[0].reason())),
+            [] if self.system && !self.cfg.homes => Err(Error::not_found(format!("no protected tree is configured for you: {HOMES_OFF}"))),
             [] => Err(Error::not_found("no protected tree is configured for you")),
             many => Err(Error::usage(format!(
                 "several trees are protected ({}); run this inside one, or use --root",
                 many.iter().map(|r| r.path.display().to_string()).collect::<Vec<_>>().join(", ")
             ))),
         }
+    }
+
+    fn in_left_out_home(&self, tree: &Root) -> bool {
+        let cwd = crate::sys::live_scope(self.ctx.ids, || std::fs::canonicalize(&self.cwd)).unwrap_or_else(|_| self.cwd.clone());
+        if let Some(rel) = self.below(&cwd, &tree.path) {
+            return tree.leaves_out(rel.as_os_str().as_bytes());
+        }
+        // outside the tree, as /home and /root are on a traditional layout
+        self.system && self.cfg.left_out_homes(&self.cfg.passwd()).iter().any(|h| cwd.starts_with(h))
     }
 
     fn engine(&self, r: &Root, create: bool) -> Result<Engine> {
@@ -592,6 +619,9 @@ fn cmd_status(p: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32> {
             }
         }
     }
+    if env.system && !env.cfg.homes {
+        writeln!(out, "{HOMES_OFF}, unless a tree above is one or is inside one")?;
+    }
     Ok(0)
 }
 
@@ -797,6 +827,20 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v[0]["protected"], false);
         assert!(v[0]["not_protected_reason"].as_str().unwrap().contains("FUSE"));
+        std::fs::remove_dir_all(&env.cwd).ok();
+    }
+
+    #[test]
+    fn status_says_that_homes_are_not_covered() {
+        let mut env = env_with_skipped_home("homes-off");
+        env.skipped.clear();
+        let (_, text) = run(&env, &["status"]);
+        assert!(text.contains("nothing is protected for you") && text.contains(HOMES_OFF), "{text}");
+        let (r, _) = run(&env, &["checkpoint"]);
+        assert!(r.unwrap_err().msg.contains(HOMES_OFF));
+        env.cfg.homes = true;
+        let (_, text) = run(&env, &["status"]);
+        assert!(!text.contains(HOMES_OFF), "{text}");
         std::fs::remove_dir_all(&env.cwd).ok();
     }
 

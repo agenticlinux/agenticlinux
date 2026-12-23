@@ -3,6 +3,7 @@
 
 use crate::error::{Error, Result};
 use serde::Deserialize;
+use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,8 @@ pub const ADMIN_CONFIG: &str = "/etc/stateguard/config.toml";
 pub const ADMIN_CONFIG_DIR: &str = "/etc/stateguard/config.d";
 pub const SYSTEM_STATE_DIR: &str = "/var/lib/stateguard";
 pub const SOCKET_PATH: &str = "/run/stateguard/socket";
+/// Where homes are by convention, below `Config::top`.
+const HOME_DIRS: &[&str] = &["home", "var/home", "root", "var/roothome"];
 
 /// Patterns excluded unless `exclude` is set in the configuration.
 pub const DEFAULT_EXCLUDES: &[&str] = &[
@@ -151,6 +154,8 @@ pub struct Config {
     /// Whether `state_dir` came from the configuration.
     pub state_dir_set: bool,
     pub roots: Vec<RawRoot>,
+    /// Where `HOME_DIRS` and `etc/passwd` are looked up: `/` but in tests.
+    pub top: PathBuf,
 }
 
 impl Default for Config {
@@ -205,6 +210,7 @@ impl Config {
             state_dir_set: r.state_dir.is_some(),
             state_dir: PathBuf::from(r.state_dir.unwrap_or_else(|| SYSTEM_STATE_DIR.into())),
             roots: r.root,
+            top: PathBuf::from("/"),
         })
     }
 
@@ -303,6 +309,16 @@ pub struct Root {
     pub store: PathBuf,
     /// Other roots that lie inside this one and are protected by their own store.
     pub nested: Vec<PathBuf>,
+    /// Homes inside this tree, which are not part of it.
+    pub homes: Vec<PathBuf>,
+}
+
+impl Root {
+    /// Whether `rel`, a path below the tree, is in a home that the tree leaves out.
+    pub fn leaves_out(&self, rel: &[u8]) -> bool {
+        let abs = self.path.join(OsStr::from_bytes(rel));
+        self.homes.iter().any(|h| abs.starts_with(h))
+    }
 }
 
 /// A store name for `path` that no other path shares: `/` becomes `-`, and any
@@ -331,20 +347,34 @@ fn resolved(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+pub fn in_home(path: &Path) -> String {
+    format!("{} is in a home directory, which is not covered", path.display())
+}
+
+/// As the scan sees it and as written.
+fn spellings(p: PathBuf) -> [PathBuf; 2] {
+    [resolved(&p), p]
+}
+
+/// `(name, uid, home, shell)` of the entries of /etc/passwd.
+fn passwd_entries(passwd: &str) -> impl Iterator<Item = (&str, u32, &str, &str)> {
+    passwd.lines().filter_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        if f.len() < 7 {
+            return None;
+        }
+        Some((f[0], f[2].parse().ok()?, f[5], f[6]))
+    })
+}
+
 /// `(name, uid, home)` of the human users in /etc/passwd.
 pub fn human_users(passwd: &str, min_uid: u32, max_uid: u32) -> Vec<(String, u32, PathBuf)> {
     let mut out = vec![];
-    for l in passwd.lines() {
-        let f: Vec<&str> = l.split(':').collect();
-        if f.len() < 7 {
+    for (name, uid, home, shell) in passwd_entries(passwd) {
+        if uid < min_uid || uid > max_uid || home.is_empty() || shell.ends_with("nologin") || shell.ends_with("/false") {
             continue;
         }
-        let Ok(uid) = f[2].parse::<u32>() else { continue };
-        let shell = f[6];
-        if uid < min_uid || uid > max_uid || f[5].is_empty() || shell.ends_with("nologin") || shell.ends_with("/false") {
-            continue;
-        }
-        out.push((f[0].to_string(), uid, PathBuf::from(f[5])));
+        out.push((name.to_string(), uid, PathBuf::from(home)));
     }
     out
 }
@@ -393,8 +423,11 @@ impl Config {
     /// The configured roots plus, with `homes.enabled`, every home; homes left out for
     /// being on a shared or network filesystem are returned second.
     pub fn system_roots(&self) -> (Vec<Root>, Vec<SkippedHome>) {
-        let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-        self.system_roots_with(&passwd, &|p| crate::sys::fs_magic(p))
+        self.system_roots_with(&self.passwd(), &|p| crate::sys::fs_magic(p))
+    }
+
+    pub fn passwd(&self) -> String {
+        std::fs::read_to_string(self.top.join("etc/passwd")).unwrap_or_default()
     }
 
     /// `system_roots` with the passwd text and the filesystem lookup supplied.
@@ -418,7 +451,33 @@ impl Config {
                 wanted.push((home, uid, vec![], None));
             }
         }
-        (self.finish_roots(wanted, &self.state_dir), skipped)
+        let mut roots = self.finish_roots(wanted, &self.state_dir);
+        self.leave_out_homes(passwd, &mut roots);
+        (roots, skipped)
+    }
+
+    fn home_dirs(&self) -> Vec<PathBuf> {
+        HOME_DIRS.iter().flat_map(|d| spellings(self.top.join(d))).collect()
+    }
+
+    /// The homes that no surrounding tree covers.
+    pub fn left_out_homes(&self, passwd: &str) -> Vec<PathBuf> {
+        // root whatever its shell
+        let root = passwd_entries(passwd).filter(|u| u.1 == 0).map(|u| PathBuf::from(u.2));
+        let users = root.chain(human_users(passwd, self.min_uid, self.max_uid).into_iter().map(|u| u.2));
+        let mut homes = self.home_dirs();
+        homes.extend(users.filter(|h| h.is_absolute()).flat_map(spellings).filter(|h| h.parent().is_some()));
+        homes
+    }
+
+    fn leave_out_homes(&self, passwd: &str, roots: &mut [Root]) {
+        let (dirs, homes) = (self.home_dirs(), self.left_out_homes(passwd));
+        for r in roots {
+            // a tree named inside one of these is covered whole
+            if !dirs.iter().any(|d| r.path.starts_with(d)) {
+                r.homes = homes.iter().filter(|h| h.starts_with(&r.path) && !r.path.starts_with(h)).cloned().collect();
+            }
+        }
     }
 
     /// The roots of a user-mode configuration, all owned by the caller.
@@ -440,7 +499,7 @@ impl Config {
             let store = store.map_or_else(|| state_dir.join(&name), PathBuf::from);
             // No store is part of a tree, wherever it is.
             exclude.extend([state_dir, &store].map(|d| crate::glob::escape(&resolved(d).to_string_lossy())));
-            roots.push(Root { name, path: canon, owner, exclude, store, nested: vec![] });
+            roots.push(Root { name, path: canon, owner, exclude, store, nested: vec![], homes: vec![] });
         }
         let paths: Vec<PathBuf> = roots.iter().map(|r| r.path.clone()).collect();
         for r in &mut roots {

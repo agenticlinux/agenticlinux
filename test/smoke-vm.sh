@@ -314,22 +314,38 @@ if [ "$inference" != 0 ]; then
   done
 fi
 
-# stateguard: its units are up, a user can undo a deletion and cannot reach the
-# root-owned store. Needs the real systemd, so not in a container.
+# stateguard: its units are up, a deletion under /var can be undone, homes are not
+# covered and a user cannot reach the root-owned store. Needs the real systemd, so
+# not in a container.
 if ! systemd-detect-virt -cq; then
   systemctl is-enabled stateguard.socket stateguard-deployment.service stateguard-deployment-sync.service
   systemctl is-active stateguard.socket stateguard-deployment.service
   if systemctl is-enabled stateguard-checkpoint.timer; then false; fi
-  as_test 'echo precious > ~/stateguard-smoke.txt && stateguard checkpoint -m smoke'
-  # The check after boot can record a revision of the home between the checkpoint
-  # and the undo, so undo the revision the checkpoint reported, not the newest
-  wrecked=$(as_test 'rm ~/stateguard-smoke.txt && stateguard checkpoint -m wrecked --json')
-  [[ $wrecked =~ \"revision\":\ ([0-9]+) ]] || { echo "the wrecked checkpoint recorded no revision" >&2; false; }
+  # /var is root's tree; the user's request goes through the service
+  [[ $(as_test 'stateguard status') == *'home directories are not covered'* ]]
   systemctl is-active stateguard.service
-  # the service could ask bootc which deployment the revision belongs to
-  [[ $(as_test 'stateguard log') == *' deployment '* ]]
-  as_test "stateguard undo ${BASH_REMATCH[1]}"
-  test "$(cat /home/test/stateguard-smoke.txt)" = precious
+  file=/var/srv/stateguard-smoke.txt
+  home_file=/var/home/test/stateguard-smoke.txt
+  mkdir -p /var/srv
+  echo precious >"$file"
+  as_test 'echo mine > ~/stateguard-smoke.txt'
+  # revision number of a checkpoint of /var
+  checkpoint() {
+    local out
+    out=$(stateguard checkpoint --root /var -m "$1" --json)
+    [[ $out =~ \"revision\":\ ([0-9]+) ]] || { echo "the $1 checkpoint recorded no revision" >&2; return 1; }
+    echo "${BASH_REMATCH[1]}"
+  }
+  before=$(checkpoint smoke)
+  if stateguard cat "$before" "$home_file"; then false; fi
+  as_test 'echo changed > ~/stateguard-smoke.txt'
+  rm "$file"
+  wrecked=$(checkpoint wrecked)
+  [[ $(stateguard log --root /var) == *' deployment '* ]]
+  # 3: a running system changed something under /var again
+  stateguard undo "$wrecked" --root /var || test $? -eq 3
+  test "$(cat "$file")" = precious
+  test "$(cat "$home_file")" = changed
   if as_test 'ls /var/lib/stateguard'; then false; fi
   if as_test 'rm -rf /var/lib/stateguard'; then false; fi
   test -d /var/lib/stateguard
