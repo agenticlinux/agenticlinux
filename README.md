@@ -306,6 +306,14 @@ at first boot, a few minutes (`journalctl -u agenticlinux-stage`). Once
 boot AgenticLinux. `cloud/` builds it; `/Users` is a symlink into `/var` for
 vmmbox's macOS home mount.
 
+`agenticdesktop/` (a tray app) runs one such VM and connects the host's `podman`
+and `openshell` to it. `agenticdesktop/image/` builds a much smaller guest for it,
+`agenticlinux-desktop-<arch>.qcow2` (`vmmbox run agenticlinux:desktop`): the
+distribution's bootc image on an xfs root with cloud-init, rootless podman and the
+OpenShell CLI and gateway, and nothing that stages another OS (about 620 MB, a
+`.sha256` beside it; the aarch64 image is built in CI and was never booted). See
+[agenticdesktop/image/README.md](agenticdesktop/image/README.md).
+
 The root filesystem (which holds `/var`, `/home` and `/root`) defaults to xfs
 for both `bootc install` and the ISO.
 

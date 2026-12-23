@@ -372,8 +372,46 @@ jobs:
             sleep 60
           done
 
+  # The AgenticDesktop guest image (agenticdesktop/image) for vmmbox's agenticlinux:desktop:
+  # agenticlinux-desktop-<arch>.qcow2 and its .sha256 on the release. Not fatal while it is new.
+  desktop-image:
+    needs: [setup, release]
+    timeout-minutes: 60
+    continue-on-error: true
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/free-disk-space
+      - uses: ./.github/actions/setup-buildx
+      - name: Build the image
+        # build.sh retries the build itself; Docker only (the install step runs a
+        # privileged container with loop devices)
+        run: agenticdesktop/image/build.sh "$RUNNER_TEMP/desktop-image"
+      - name: Check the image
+        # shellcheck on the scripts, provision.sh against a scratch root and the qcow2
+        # itself; the boot through vmmbox is skipped (no pinned Linux vmmbox here). A
+        # failure is shown but does not stop the upload while the job is new
+        continue-on-error: true
+        run: agenticdesktop/image/test.sh "$RUNNER_TEMP/desktop-image"
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.setup.outputs.tag }}
+        run: |
+          for i in $(seq 5); do
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP"/desktop-image/agenticlinux-desktop-* && break
+            [ "$i" -lt 5 ] || exit 1
+            sleep 60
+          done
+
   publish:
-    needs: [setup, iso]
+    needs: [setup, iso, desktop-image]
     runs-on: ubuntu-26.04
     permissions:
       contents: write

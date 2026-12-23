@@ -17,6 +17,9 @@ rpm-ostree compose build-chunked-oci --bootc --format-version=2 \
   ${VERSION:+--label "org.opencontainers.image.version=$VERSION"} \
   --output oci:/out:latest
 
+# With no VARIANT the OCI layout is left as rpm-ostree wrote it.
+[ -n "${VARIANT:-}" ] || exit 0
+
 # rpm-ostree writes no command, environment or stop signal: restore the base
 # images'. Also set the manifest's media type, which it leaves out, and the
 # name docker load tags the image with.

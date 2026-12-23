@@ -1,7 +1,5 @@
-//! The real binary started as `podman` and `openshell` (links to it, as `launchers
-//! install` makes them) in front of fake host clients (shell scripts that print their
-//! arguments: they must never run), with a fake status file and instance lock standing in for
-//! the running app.
+//! The real binary started as `podman` and `openshell` (as `launchers install` makes them) in
+//! front of fake host clients that must never run, with a fake status file and instance lock.
 
 #![cfg(unix)]
 
@@ -81,7 +79,7 @@ impl Rig {
         .env(STATE_DIR_ENV, self.state_dir())
         .env("HOME", &self.dir)
         .env("AGENTICDESKTOP_VMMBOX", self.dir.join("vmmbox"))
-        .env_remove("AGENTICDESKTOP_IMAGE");
+        .env("AGENTICDESKTOP_IMAGE", "agenticlinux");
         cmd
     }
 }

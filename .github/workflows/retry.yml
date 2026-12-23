@@ -6,7 +6,7 @@ name: Retry
 # the failed jobs when that is the only kind of failure; anything else stays red.
 on:
   workflow_run:
-    workflows: [Build, Build 16k, Build 64k]
+    workflows: [Build, Build 16k, Build 64k, agenticdesktop, bootguard, stateguard]
     types: [completed]
 
 jobs:
@@ -25,7 +25,17 @@ jobs:
           RUN: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
-          TRANSIENT: lost communication with the server|received a shutdown signal|exceeded the maximum execution time|The server is busy|Resource not accessible by integration|^Failed to resolve action download info\.$|^The HTTP request timed out after [0-9:]+\.$|The job was not acquired by Runner of type hosted
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          # one pattern per line (grep -E)
+          TRANSIENT: |-
+            lost communication with the server
+            received a shutdown signal
+            exceeded the maximum execution time
+            The server is busy
+            Resource not accessible by integration
+            ^Failed to resolve action download info\.$
+            ^The HTTP request timed out after [0-9:]+\.$
+            The job was not acquired by Runner of type hosted
         run: |
           jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | select(.conclusion | IN("failure", "cancelled", "timed_out")) | "\(.id)\t\(.name)"')
@@ -43,7 +53,7 @@ jobs:
               exit 0
             fi
           done <<<"$jobs"
-          # Build's concurrency group would cancel a newer run for this re-run
-          latest=$(gh run list --workflow "$WORKFLOW" --limit 1 --json databaseId --jq '.[0].databaseId')
+          # The concurrency group would cancel a newer run of the branch for this re-run
+          latest=$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" --limit 1 --json databaseId --jq '.[0].databaseId')
           [ "$latest" = "$RUN" ] || { echo "superseded by run $latest"; exit 0; }
           gh run rerun "$RUN" --failed

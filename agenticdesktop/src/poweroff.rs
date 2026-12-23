@@ -153,7 +153,15 @@ pub fn power_off_recorded(
     cfg: &Config,
     start: Instant,
 ) -> (Stopped, LastStop) {
-    let stopped = power_off(driver, &cfg.image, cfg.vm_name(), &cfg.timing.stop, start);
+    // The desktop guest stops its units and syncs in its own shutdown (short stop timeouts): no prepare step.
+    let stopped = power_off_with(
+        driver,
+        &cfg.image,
+        cfg.vm_name(),
+        &cfg.timing.stop,
+        start,
+        !cfg.fast(),
+    );
     let last = stopped.last_stop();
     save(&cfg.files, &last);
     (stopped, last)
@@ -261,6 +269,15 @@ impl Prepare {
         Self { cancel, done }
     }
 
+    /// No step: finishing it is immediate.
+    fn skipped() -> Self {
+        let (_tx, done) = mpsc::channel();
+        Self {
+            cancel: Cancel::default(),
+            done,
+        }
+    }
+
     /// Ends it and waits a moment for its thread.
     fn finish(self) {
         self.cancel.cancel();
@@ -275,6 +292,18 @@ pub fn power_off(
     vm_name: &str,
     t: &StopTiming,
     start: Instant,
+) -> Stopped {
+    power_off_with(driver, image, vm_name, t, start, true)
+}
+
+/// [`power_off`]; `prepare` says whether the guest-side step runs beside the request.
+pub fn power_off_with(
+    driver: &Arc<dyn Driver>,
+    image: &str,
+    vm_name: &str,
+    t: &StopTiming,
+    start: Instant,
+    prepare: bool,
 ) -> Stopped {
     let deadline = start + t.budget;
     let graceful_end = (start + t.graceful).min(deadline);
@@ -305,7 +334,11 @@ pub fn power_off(
         let _ = tx.send(Err(Error::Failed("could not start a thread".into())));
     }
     drop(tx);
-    let prepare = Prepare::start(driver, image, vm_name, graceful_end, stop_done);
+    let prepare = if prepare {
+        Prepare::start(driver, image, vm_name, graceful_end, stop_done)
+    } else {
+        Prepare::skipped()
+    };
 
     let wait = graceful_end.saturating_duration_since(Instant::now());
     // At `graceful_end` either this wait times out or the attempt gives up
@@ -572,6 +605,36 @@ mod tests {
         assert!(!prepared(&fake));
         assert_eq!(fake.count("exec"), 0, "{:?}", fake.calls());
         assert_eq!(fake.count("boot"), 0);
+    }
+
+    #[test]
+    fn the_desktop_image_runs_no_step_in_the_guest_and_keeps_the_forced_stop() {
+        let driver_of = |fake: &Fake| -> Arc<dyn Driver> { Arc::new(fake.clone()) };
+        let dir = crate::files::scratch("po-desktop");
+        let mut cfg = Config::test(&dir);
+        cfg.image = "agenticlinux:desktop".into();
+        cfg.timing.stop = timing();
+        let fake = running();
+        fake.0.lock().unwrap().stop_takes = Some(Duration::from_millis(30));
+        let (s, last) = power_off_recorded(&driver_of(&fake), &cfg, Instant::now());
+        assert!(s.off && !s.forced, "{s:?}");
+        assert!(!last.forced && last.off);
+        assert!(!prepared(&fake), "{:?}", fake.calls());
+        assert_eq!(fake.count("exec"), 0, "{:?}", fake.calls());
+        // A guest that does not go is still cut off.
+        let fake = running();
+        fake.0.lock().unwrap().stop_takes = Some(Duration::from_secs(3600));
+        let (s, _) = power_off_recorded(&driver_of(&fake), &cfg, Instant::now());
+        assert!(s.off && s.forced, "{s:?}");
+        assert!(!prepared(&fake));
+        // The old image keeps its step.
+        cfg.image = "agenticlinux".into();
+        let fake = running();
+        fake.0.lock().unwrap().stop_takes = Some(Duration::from_millis(60));
+        fake.0.lock().unwrap().stop_waits_for_exec = true;
+        power_off_recorded(&driver_of(&fake), &cfg, Instant::now());
+        assert!(prepared(&fake));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

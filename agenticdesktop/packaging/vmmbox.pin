@@ -1,4 +1,5 @@
-# The pin must name a vmmbox release that has `ps --json` (0.1.46 does not) before packages ship.
+# The pin must name a vmmbox release that has `ps --json` (0.1.46 does not) before packages ship, and on Windows one
+# whose `run` and `stop` do not hang on OpenSSH for Windows writing to a pipe (the engine captures their output).
 VMMBOX_VERSION=0.1.46
 VMMBOX_SHA256_aarch64_apple_darwin=224c597ac18cad57c9bcf72db9e7bd4cacf89f6cd88c3ca4b8cdfa8bad8cb0ac
 VMMBOX_SHA256_x86_64_pc_windows_msvc_exe=4b56380e85793664127a74e263a0ec96f6af039ee594237f914bbe141d26b6b1
