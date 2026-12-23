@@ -1,5 +1,5 @@
 [Unit]
-Description=stateguard: undo for /var and home directories
+Description=stateguard: undo for /var
 Requires=stateguard.socket
 After=local-fs.target
 

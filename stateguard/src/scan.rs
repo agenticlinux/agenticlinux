@@ -36,6 +36,7 @@ pub enum Reason {
     TooLarge(u64),
     OtherFilesystem,
     ProtectedSeparately,
+    Home,
     Unreadable(String),
     BelowFloor,
     CacheDirTag,
@@ -50,6 +51,7 @@ impl Reason {
             Reason::TooLarge(_) => "over the size limit for copying".into(),
             Reason::OtherFilesystem => "on another filesystem".into(),
             Reason::ProtectedSeparately => "protected by its own root".into(),
+            Reason::Home => "home directory: not covered".into(),
             Reason::Unreadable(e) => format!("unreadable: {e}"),
             Reason::BelowFloor => "copying it would go below the free-space floor".into(),
             Reason::CacheDirTag => "directory marked with CACHEDIR.TAG".into(),
@@ -233,6 +235,21 @@ impl Scanner<'_, '_> {
             }
         }
         self.out.delta.sort_by(|a, b| a.0.cmp(&b.0));
+        // a hard link kept without a new capture takes the content when its primary leaves
+        let orphans: Delta = self
+            .head
+            .iter()
+            .filter(|(p, e)| e.seen && self.out.delta.binary_search_by(|d| d.0.cmp(p)).is_err())
+            .filter_map(|(p, e)| {
+                let primary = self.head.get(e.link.as_deref()?).filter(|o| !o.seen)?;
+                Some((p.clone(), Some(Entry { link: None, blob: primary.blob, ..e.clone() })))
+            })
+            .collect();
+        if !orphans.is_empty() {
+            self.out.modified += orphans.len() as u64;
+            self.out.delta.extend(orphans);
+            self.out.delta.sort_by(|a, b| a.0.cmp(&b.0));
+        }
         self.out.refresh.sort_by(|a, b| a.0.cmp(&b.0));
     }
 
@@ -318,6 +335,10 @@ impl Scanner<'_, '_> {
         }
         if self.o.root.nested.iter().any(|n| n.as_os_str().as_encoded_bytes() == abs.as_slice()) {
             self.note(rel, Reason::ProtectedSeparately);
+            return Ok(());
+        }
+        if self.o.root.homes.iter().any(|h| h.as_os_str().as_encoded_bytes() == abs.as_slice()) {
+            self.note(rel, Reason::Home);
             return Ok(());
         }
         let st = match sys::fstatat(dir, name) {

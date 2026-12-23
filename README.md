@@ -25,7 +25,7 @@ toolset.
 AgenticLinux is a [bootc](https://bootc-dev.github.io/bootc/) image: the whole
 OS ships as a container, so updates are atomic and rollback is one command.
 [stateguard](stateguard/README.md) adds the same for your data: an undo for what
-an agent does to your files in `/var` and your home directory.
+an agent does to files in `/var`. Home directories are not covered by default.
 It is built from Fedora 45 (or Fedora 44) packages on the
 [fedora-ostree-desktops](https://quay.io/organization/fedora-ostree-desktops)
 images, or from CentOS Stream 10 packages (with EPEL) on the
@@ -336,8 +336,9 @@ sudo bootc rollback         # boot the previous image next time; again to undo
 `/var` is shared by both images, so a rollback does not undo changes to your
 data. With the timer below on, a rollback lasts only until the next check, which
 brings the newest image back and reboots into it; turn the timer off first to
-stay on the older image. [stateguard](#undo) does undo changes to data: it keeps
-`/var` and home directories as each image left them, and can put files back.
+stay on the older image. [stateguard](#undo) does undo changes to data in `/var`: it keeps
+it as each image left it, and can put files back. Home directories are not covered
+by default.
 
 The default tags (`kde`, `gnome`, ...) moved from Fedora 44 to Fedora 45, so a
 machine that followed one is taken to Fedora 45 by its next `bootc upgrade`.
@@ -397,34 +398,39 @@ it names, and only moves if that same build is run again from the start.
 
 ## Undo
 
-An agent can delete a project or rewrite a file, and an image rollback does not
-touch `/var` or `/home`.
-[stateguard](stateguard/README.md) keeps a numbered history of both, with a
+An agent can delete a database or rewrite a file, and an image rollback does not
+touch `/var`.
+[stateguard](stateguard/README.md) keeps a numbered history of it, with a
 root-owned store that a process running as you cannot read or delete. It is on by
 default and takes a checkpoint when the machine moves from one bootc deployment to
-another (an update, `bootc switch` or a rollback), holding your data as the
+another (an update, `bootc switch` or a rollback), holding `/var` as the
 outgoing image left it. Nothing is recorded in between unless you ask. A revision
 is kept as long as `bootc` keeps its image, and `stateguard log` names that image,
 so after `bootc rollback` you can restore the matching revision; nothing is
 restored by itself.
 
 ```sh
-stateguard run -- my-agent ...   # checkpoint this tree, run, checkpoint: note the revision
-stateguard log                   # revisions, newest first
-stateguard diff 12 13            # what revision 13 changed
-stateguard undo 13               # revert that; paths changed again since are reported
-stateguard restore 12 ~/project  # or put a whole tree back as it was at revision 12
-stateguard status                # what is covered, and what is not
+sudo stateguard run -- ./setup.sh   # checkpoint /var, run, checkpoint: note the revision
+sudo stateguard log                 # revisions, newest first
+sudo stateguard diff 12 13          # what revision 13 changed
+sudo stateguard undo 13             # revert that; paths changed again since are reported
+sudo stateguard restore 12 /var/srv # or put a directory back as it was at revision 12
+stateguard status                   # what is covered, and what is not
 ```
 
-Covered by default: every human user's home directory and `/var`, including Docker
-named volumes. Not covered: caches, trash, `/tmp`, `/var/tmp`, logs, crash dumps,
-container image and layer storage, virtual machine disk images, sockets and devices,
-and a home that is a shared or network mount (such as a VM's home shared from its
-host). Another filesystem mounted inside them is not covered. On the default xfs a checkpoint clones files instead of copying them. The
-oldest history is dropped when what only it keeps passes 10% of the disk, or when
-free space gets low. See [stateguard](stateguard/README.md) for the limits: it is not a
-backup, it does not stop root, and it cannot undo what happened outside the disk.
+From a home directory, root's included, add `--root /var` to `run` (before `--`),
+`log`, `diff` and `undo`.
+
+Covered by default: `/var`, including Docker named volumes. **Home directories are
+not covered** (`/home`, `/var/home`, `/root`, `/var/roothome` and any other human
+user's home) [unless you turn that on](stateguard/README.md#home-directories). Not
+covered either: caches, trash, `/tmp`, `/var/tmp`, logs, crash dumps, container image
+and layer storage, virtual machine disk images, sockets and devices, and another
+filesystem mounted inside `/var`. On the default xfs a checkpoint clones files instead
+of copying them. The oldest history is dropped when what only it keeps passes 10% of
+the disk, or when free space gets low. See [stateguard](stateguard/README.md) for the
+limits: it is not a backup, it does not stop root, and it cannot undo what happened
+outside the disk.
 
 ## 16k kernels
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=stateguard: undo for /var and home directories (socket)
+Description=stateguard: undo for /var (socket)
 
 [Socket]
 ListenStream=/run/stateguard/socket

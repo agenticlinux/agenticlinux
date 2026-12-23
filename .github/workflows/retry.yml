@@ -2,8 +2,8 @@ name: Retry
 
 # A hosted runner now and then dies mid-job ("lost communication with the
 # server") or is so slow that a job hits its timeout-minutes, failing a Build
-# run that is otherwise green. Re-run the failed jobs when that is the only
-# kind of failure; anything else stays red.
+# run that is otherwise green, and GitHub now and then fails to start a job. Re-run
+# the failed jobs when that is the only kind of failure; anything else stays red.
 on:
   workflow_run:
     workflows: [Build, Build 16k, Build 64k]
@@ -25,15 +25,15 @@ jobs:
           RUN: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
-          TRANSIENT: lost communication with the server|received a shutdown signal|exceeded the maximum execution time|The server is busy|Resource not accessible by integration
+          TRANSIENT: lost communication with the server|received a shutdown signal|exceeded the maximum execution time|The server is busy|Resource not accessible by integration|^Failed to resolve action download info\.$|^The HTTP request timed out after [0-9:]+\.$|The job was not acquired by Runner of type hosted
         run: |
           jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | select(.conclusion | IN("failure", "cancelled", "timed_out")) | "\(.id)\t\(.name)"')
           [ -n "$jobs" ] || exit 0
-          # Every failed job must have failed only by losing its runner or
-          # timing out. Every cancelled job also says "The operation was
-          # canceled." and a failed script step "Process completed with exit
-          # code N."; ignore them, the message left is the reason.
+          # Every failed job must have failed only with TRANSIENT messages. Every
+          # cancelled job also says "The operation was canceled." and a failed
+          # script step "Process completed with exit code N."; ignore them, the
+          # message left is the reason.
           while IFS=$'\t' read -r id name; do
             msgs=$(gh api --paginate "repos/$GH_REPO/check-runs/$id/annotations?per_page=100" \
               --jq '.[] | select(.annotation_level == "failure") | .message | gsub("\n"; " ") | select(. != "The operation was canceled." and (test("^Process completed with exit code [0-9]+\\.$") | not))')
