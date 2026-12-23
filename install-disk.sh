@@ -4,11 +4,15 @@
 # writeback of the target filesystem waits on a userspace process that is itself
 # writing to the host's disk, and the install has hung there (gnome, 57 minutes
 # in a step that takes 8-15, until the runner stopped answering). The loop
-# driver does that writeback inside the kernel. Run from the repository root
-# with Docker; oci/ and the disk are left to the caller.
+# driver does that writeback inside the kernel. Run with Docker from any
+# directory (the disk path is relative to it); oci/ and the disk are left to the caller.
+# OCI_DIR=<dir> installs from a prebuilt OCI layout there, used read-only: no
+# docker save and no prune (the image argument is then unused).
 #
 # Usage: install-disk.sh <image> <bootc-image> <target-imgref> <size> <disk.raw> [karg options...]
 set -euxo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
 
 image=$1
 bootc=$2
@@ -17,18 +21,26 @@ size=$4
 disk=$5
 shift 5
 
-rm -rf oci
-mkdir oci
-docker save "$image" | tar x -C oci
-# The image is in oci now. Everything Docker still holds (the image, its
-# unpacked snapshots, the build's cache) shares the disk with the raw file,
-# which grows by the whole installed system as bootc writes it.
-docker system prune -af
+if [ -n "${OCI_DIR:-}" ]; then
+  oci=$(readlink -f "$OCI_DIR")
+else
+  oci=$PWD/oci
+  rm -rf oci
+  mkdir oci
+  docker save "$image" | tar x -C oci
+  # The image is in oci now. Everything Docker still holds (the image, its
+  # unpacked snapshots, the build's cache) shares the disk with the raw file,
+  # which grows by the whole installed system as bootc writes it.
+  docker system prune -af
+fi
 df -h /
 # Patient retries, as in build.sh: quay.io has answered 502 mid-pull, and docker
 # run's own implicit pull is a single attempt. The installer is the
 # distribution's own bootc image.
-for i in $(seq 12); do docker pull "$bootc" && break || sleep 20; done
+for _ in $(seq 12); do
+  docker pull "$bootc" && break
+  sleep 20
+done
 
 # no_timer_check: the kernel's IO-APIC timer sanity test wants five PIT ticks
 # within a short delay run before the TSC is calibrated, and a loaded HVF host
@@ -48,9 +60,9 @@ install_disk() {
   local status=0
   # docker run passes timeout's SIGTERM on to bootc; a container that outlives
   # it is removed below
-  timeout -k 2m 30m docker run --rm --name bootc-install --privileged --pid=host \
-    -v /dev:/dev -v "$PWD/oci:/oci:ro" -v "$PWD/$disk:/disk.raw" \
-    -v "$PWD/usr/lib/bootc/install:/usr/lib/bootc/install:ro" \
+  timeout -k 2m 30m docker run --rm --name "bootc-install-$$" --privileged --pid=host \
+    -v /dev:/dev -v "$oci:/oci:ro" -v "$PWD/$disk:/disk.raw" \
+    -v "$here/usr/lib/bootc/install:/usr/lib/bootc/install:ro" \
     "$bootc" \
     bootc install to-disk --via-loopback --source-imgref oci:/oci \
     --target-imgref "$target" --generic-image --skip-fetch-check \
@@ -58,7 +70,7 @@ install_disk() {
     "$@" /disk.raw || status=$?
   if [ "$status" -ne 0 ]; then
     [ "$status" -ne 124 ] || echo "the install did not finish within 30 minutes"
-    docker rm -f bootc-install >/dev/null 2>&1 || true
+    docker rm -f "bootc-install-$$" >/dev/null 2>&1 || true
     # What the failure looked like from each side of the loop device: the
     # host's disk, the kernel's view of loop and xfs (and of any task stuck on
     # them), and how full the target filesystem actually was

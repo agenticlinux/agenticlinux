@@ -151,6 +151,9 @@ pub fn render_text(r: &Report) -> String {
     );
     put("State", state_line(r));
     put("VM", vm_line(r));
+    if let Some(t) = r.live.as_ref().and_then(|l| l.timing.as_ref()) {
+        put("Last start", crate::timeline::summary(t));
+    }
     if let Some(last) = &r.last_stop {
         put("Last stop", last.line());
     }
@@ -243,6 +246,7 @@ pub fn to_json(r: &Report) -> Value {
         "stopped_forced": r.last_stop.as_ref().map(|l| l.forced),
         "last_stop_seconds": r.last_stop.as_ref().map(|l| l.seconds),
         "last_stop": r.last_stop,
+        "timing": r.live.as_ref().and_then(|l| l.timing.clone()),
         "podman": r.podman,
         "openshell": r.openshell,
         "launchers": r.launchers,

@@ -41,6 +41,11 @@ jobs:
       - run: cargo fmt --check
       - name: shellcheck the packaging scripts
         run: shellcheck packaging/*.sh packaging/linux/install.sh
+      - name: shellcheck and test the image and guest scripts
+        run: |
+          shellcheck -S warning -x image/*.sh image/test/*.sh image/rootfs/usr/libexec/* guest/*.sh bench/*.sh \
+            ../install-disk.sh ../rechunk.sh ../setcap-from-rpmdb.sh ../cloud/prepare.sh
+          guest/test-provision.sh
       - name: Licences
         uses: EmbarkStudios/cargo-deny-action@v2
         with:

@@ -17,7 +17,7 @@ const EXE: &str = env!("CARGO_BIN_EXE_agenticdesktop");
 /// How long a daemon of these tests lives at most, on its own.
 const DAEMON_DEADLINE_SECS: &str = "120";
 
-/// A fake vmmbox with state in $FAKE_DIR; files there change it: `hang-ps`, `ps-delay`, `stop-noop`, `podman-down`, `stop-hang`, `real-qemu`.
+/// A fake vmmbox with state in $FAKE_DIR; files there change it: `hang-ps`, `ps-delay`, `stop-noop`, `podman-down`, `provision-missing`, `stop-hang`, `real-qemu`.
 /// `stop` takes two seconds; the first boot is followed by a stop and a second boot.
 const FAKE_VMMBOX: &str = r##"#!/bin/sh
 PATH=/usr/bin:/bin
@@ -25,7 +25,7 @@ d=$FAKE_DIR
 alive() { case "$(ps -o stat= -p "$1" 2>/dev/null)" in ""|Z*) return 1 ;; esac; return 0; }
 case "$3" in
 bash) echo "$1 $2 bash" >> "$d/calls" ;;
-sh) tool=${5##*exec }; tool=${tool%% *}; shift 6; echo "run agenticlinux $tool $*" >> "$d/calls"; exit 0 ;;
+sh) tool=${5##*exec }; tool=${tool%% *}; img=$2; shift 6; echo "run $img $tool $*" >> "$d/calls"; exit 0 ;;
 *) echo "$*" >> "$d/calls" ;;
 esac
 case "$1" in
@@ -34,13 +34,17 @@ ps)
   [ -f "$d/ps-delay" ] && sleep "$(cat "$d/ps-delay")"
   if [ -f "$d/exists" ]; then
     if [ -f "$d/running" ] && { [ ! -f "$d/real-qemu" ] || alive "$(cat "$d/pid")"; }; then st=running; port=$(cat "$d/port"); pid=$(cat "$d/pid"); else st=stopped; port=null; pid=null; fi
-    printf '[{"name":"agenticlinux","image":"agenticlinux:base","status":"%s","pid":%s,"started_at":1700000000,"ssh_host":"127.0.0.1","ssh_port":%s,"user":"eric","uid":1000,"gid":1000,"guest_home":"/home/eric","host_home":"/Users/eric","home_shared":true,"key":"%s/key","known_hosts":"%s/known_hosts"}]\n' "$st" "$pid" "$port" "$d" "$d"
+    img=$(cat "$d/image" 2>/dev/null || echo agenticlinux:base)
+    printf '[{"name":"agenticlinux","image":"'"$img"'","status":"%s","pid":%s,"started_at":1700000000,"ssh_host":"127.0.0.1","ssh_port":%s,"user":"eric","uid":1000,"gid":1000,"guest_home":"/home/eric","host_home":"/Users/eric","home_shared":true,"key":"%s/key","known_hosts":"%s/known_hosts"}]\n' "$st" "$pid" "$port" "$d" "$d"
   else
     echo '[]'
   fi ;;
 run)
+  img=$2
+  case "$img" in *:*) ;; *) img=$img:base ;; esac
   shift 2
   if [ $# -eq 0 ]; then
+    echo "$img" > "$d/image"
     echo "Starting agenticlinux: 4 CPUs" >&2
     [ -f "$d/boot-delay" ] && sleep "$(cat "$d/boot-delay")"
     n=$(cat "$d/boots" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$d/boots"
@@ -68,9 +72,14 @@ run)
       echo stage_active=inactive
       echo 'bootc={"status":{"staged":{"image":{"image":{"image":"x"}}}}}'
     fi ;;
+  *agenticdesktop:provision*)
+    if [ -f "$d/provision-missing" ]; then echo "/usr/lib/agenticdesktop/provision.sh does not exist in the VM" >&2; exit 127; fi
+    printf 'isolation=same\nnext_boot=same\nstate=/var/lib/agenticdesktop/1000\n' ;;
   *agenticdesktop:ping*)
     if [ -f "$d/podman-down" ]; then echo "curl: (52) Empty reply from server" >&2; exit 1; fi
     echo ping=ok ;;
+  *agenticdesktop:gateway*)
+    echo gateway=ok ;;
   *agenticdesktop:certs*)
     printf '@@file ca.crt\nCA\n@@file tls.crt\nCRT\n@@file tls.key\nKEY\n' ;;
   esac
@@ -88,6 +97,8 @@ esac
 
 struct Rig {
     dir: PathBuf,
+    /// `AGENTICDESKTOP_IMAGE` for the daemon and the commands; the old staged image unless a test says otherwise.
+    image: &'static str,
     /// The power-off budget in milliseconds, for the daemon and the commands.
     stop_budget_ms: Option<u64>,
 }
@@ -114,8 +125,16 @@ impl Rig {
         script(&vmmbox, FAKE_VMMBOX);
         Rig {
             dir,
+            image: "agenticlinux",
             stop_budget_ms: None,
         }
+    }
+
+    /// A rig on the desktop image: no staging, no second boot.
+    fn desktop(name: &str) -> Self {
+        let mut rig = Rig::new(name);
+        rig.image = "agenticlinux:desktop";
+        rig
     }
 
     /// The fake QEMU of `real-qemu` mode: ends at SIGTERM unless told to ignore it.
@@ -162,7 +181,10 @@ impl Rig {
             .env(STATE_DIR_ENV, self.state_dir())
             .env("AGENTICDESKTOP_TEST_EXIT_AFTER_SECS", DAEMON_DEADLINE_SECS)
             .env_remove("AGENTICDESKTOP_TEST_STOP_BUDGET_MS")
-            .env_remove("AGENTICDESKTOP_IMAGE");
+            .env("AGENTICDESKTOP_IMAGE", self.image);
+        if self.image.is_empty() {
+            cmd.env_remove("AGENTICDESKTOP_IMAGE");
+        }
         if let Some(ms) = self.stop_budget_ms {
             cmd.env("AGENTICDESKTOP_TEST_STOP_BUDGET_MS", ms.to_string());
         }
@@ -555,6 +577,35 @@ fn passthrough_runs_the_tool_in_the_vm() {
 }
 
 #[test]
+fn an_old_vm_is_reached_through_the_image_it_was_made_from_with_the_default_setting() {
+    // No `AGENTICDESKTOP_IMAGE`: the default is the desktop image, but this VM is a base one.
+    let mut rig = Rig::new("pass-old");
+    rig.image = "";
+    std::fs::write(rig.dir.join("exists"), "").unwrap();
+    std::fs::write(rig.dir.join("image"), "agenticlinux:base\n").unwrap();
+    let out = rig.command(&["podman", "ps"]).output().unwrap();
+    assert!(out.status.success());
+    assert!(
+        rig.calls().contains("run agenticlinux:base podman ps"),
+        "{}",
+        rig.calls()
+    );
+    // With no VM the default is the desktop image.
+    let rig = {
+        let mut r = Rig::new("pass-new");
+        r.image = "";
+        r
+    };
+    rig.command(&["openshell", "--version"]).output().unwrap();
+    assert!(
+        rig.calls()
+            .contains("run agenticlinux:desktop openshell --version"),
+        "{}",
+        rig.calls()
+    );
+}
+
+#[test]
 fn version_and_status_work_without_a_vm() {
     let rig = Rig::new("version");
     let out = rig.command(&["--version"]).output().unwrap();
@@ -649,8 +700,8 @@ fn ready_waits_for_podman_and_status_says_so() {
     let end = Instant::now() + Duration::from_secs(60);
     loop {
         let v = rig.status_json();
-        if v["state"] == "configuring" && v["podman"]["answering"] == false {
-            assert_eq!(v["detail"], "waiting for podman", "{v}");
+        if v["state"] == "configuring" && v["detail"] == "waiting for podman" {
+            assert_eq!(v["podman"]["answering"], false, "{v}");
             break;
         }
         assert!(
@@ -1063,4 +1114,80 @@ fn stop_without_an_app_is_bounded_too() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("stopped"));
     assert!(String::from_utf8_lossy(&out.stderr).contains("stopped it forcibly"));
     assert_eq!(rig.status_json()["stopped_forced"], true);
+}
+
+#[test]
+fn the_desktop_image_starts_without_staging_says_how_long_and_stops_without_a_guest_step() {
+    let rig = Rig::desktop("desktop-fast");
+    let started = Instant::now();
+    let out = rig.command(&["start"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{stdout}{}", rig.calls());
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with("Ready in "))
+        .unwrap_or_else(|| panic!("no Ready line: {stdout}"));
+    let secs: f64 = line
+        .trim_start_matches("Ready in ")
+        .trim_end_matches(" s")
+        .parse()
+        .unwrap();
+    assert!(
+        secs > 0.0 && secs <= started.elapsed().as_secs_f64() + 0.01,
+        "{line}"
+    );
+    // One boot, no stop and second boot for staging, and no setup script.
+    assert_eq!(rig.count("stop"), 0, "{}", rig.calls());
+    assert_eq!(rig.boot_calls(), 0, "boots are `run agenticlinux:desktop`");
+    let calls = rig.calls();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|l| *l == "run agenticlinux:desktop")
+            .count(),
+        1,
+        "{calls}"
+    );
+    let scripts = calls.lines().filter(|l| l.ends_with(" bash")).count();
+    assert!(
+        (1..=3).contains(&scripts),
+        "the provisioning, and at most the podman and gateway asks, run in the guest: {calls}"
+    );
+    let json = rig.status_json();
+    assert_eq!(json["state"], "ready");
+    let t = &json["timing"];
+    assert_eq!(t["kind"], "cold");
+    assert!(
+        t["ready_ms"].as_u64().unwrap() >= t["provisioned_ms"].as_u64().unwrap()
+            && t["provisioned_ms"].as_u64().unwrap() >= t["vm_up_ms"].as_u64().unwrap(),
+        "{t}"
+    );
+    assert!(t["podman_answers_ms"].is_u64() && t["gateway_answers_ms"].is_u64());
+    // The stop takes the fake's two seconds and runs no prepare step.
+    let out = rig.command(&["stop"]).output().unwrap();
+    assert!(out.status.success());
+    assert!(
+        !rig.calls().contains("agenticdesktop:prepare-stop"),
+        "{}",
+        rig.calls()
+    );
+}
+
+/// An image without `provision.sh` is an error that names it, and nothing is forwarded or asked.
+#[test]
+fn a_desktop_vm_without_its_provision_script_is_an_error_that_says_so() {
+    let rig = Rig::desktop("desktop-noprovision");
+    std::fs::write(rig.dir.join("provision-missing"), "").unwrap();
+    let daemon = rig.daemon();
+    rig.wait_state("error");
+    let v = rig.status_json();
+    let why = v["reason"].as_str().unwrap_or_default();
+    assert!(why.contains("provision.sh"), "{v}");
+    let calls = rig.calls();
+    assert!(
+        !calls.contains("agenticdesktop:ping")
+            && calls.lines().filter(|l| l.ends_with(" bash")).count() >= 1,
+        "{calls}"
+    );
+    drop(daemon);
 }

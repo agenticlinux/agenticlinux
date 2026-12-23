@@ -124,7 +124,7 @@ pub fn run(cmd: Cmd, cfg: Config) -> i32 {
         Cmd::Start => start(&cfg),
         Cmd::Stop => stop(&cfg),
         Cmd::Restart => restart(&cfg),
-        Cmd::Shell => passthrough(&cfg, vec!["bash".into()]),
+        Cmd::Shell => passthrough(&cfg, crate::guest::shell_argv()),
         Cmd::Podman(args) => passthrough(&cfg, crate::guest::tool_argv("podman", &args)),
         Cmd::OpenShell(args) => passthrough(&cfg, crate::guest::tool_argv("openshell", &args)),
         Cmd::Launchers { action, dir } => crate::launchers::run(action, dir),
@@ -156,27 +156,45 @@ fn status(cfg: &Config, json: bool) -> i32 {
     0
 }
 
+/// The settings for the VM that exists: an old VM keeps the image it was made from.
+fn vm_config(cfg: &Config, exe: &std::path::Path) -> Config {
+    let vm = crate::driver::CliDriver::new(exe.to_path_buf())
+        .ps(&crate::driver::Cancel::default())
+        .ok()
+        .and_then(|vms| vms.into_iter().find(|v| v.name == cfg.vm_name()));
+    cfg.for_vm(vm.as_ref())
+}
+
 /// `vmmbox run <image> <argv...>` in this terminal and directory, starting the VM first if needed.
 fn passthrough(cfg: &Config, argv: Vec<OsString>) -> i32 {
     let exe = match crate::app::vmmbox_path() {
         Ok(p) => p,
         Err(e) => return fail(&e),
     };
-    match crate::driver::interactive(&exe, &cfg.image, &argv) {
+    match crate::driver::interactive(&exe, &vm_config(cfg, &exe).image, &argv) {
         Ok(code) => code,
         Err(e) => fail(&format!("could not run {}: {e}", exe.display())),
     }
 }
 
-const TICK: Duration = Duration::from_millis(500);
+/// How often a waiting command looks at the app's status: a read of one small file.
+const TICK: Duration = Duration::from_millis(10);
+
+/// The wait between looks: `tick` at first, longer the longer it takes, so a long wait stays cheap
+/// and a short one ends within `tick` of the answer.
+fn pace(tick: Duration, waited: Duration) -> Duration {
+    let slower = tick.saturating_mul(1 + u32::try_from(waited.as_secs() / 5).unwrap_or(u32::MAX));
+    slower.min(Duration::from_millis(500).max(tick))
+}
 
 fn wait_until(limit: Duration, tick: Duration, mut done: impl FnMut() -> bool) -> bool {
-    let end = Instant::now() + limit;
+    let began = Instant::now();
+    let end = began + limit;
     while Instant::now() < end {
         if done() {
             return true;
         }
-        std::thread::sleep(tick);
+        std::thread::sleep(pace(tick, began.elapsed()));
     }
     done()
 }
@@ -193,6 +211,7 @@ fn read_status(cfg: &Config) -> Option<crate::model::StatusFile> {
 
 /// Tells a running app to quit (it powers the VM off itself); otherwise runs the same bounded power off here.
 fn stop(cfg: &Config) -> i32 {
+    let began = Instant::now();
     if control::app_running(&cfg.files) {
         if let Err(e) = send_to_app(cfg, Request::Quit) {
             return e;
@@ -204,6 +223,7 @@ fn stop(cfg: &Config) -> i32 {
             // The app gave up waiting for the VM (and logged it): a free lock is not the answer.
             return match vm_running(cfg) {
                 Ok(false) => {
+                    eprintln!("Stopped in {:.2} s", began.elapsed().as_secs_f64());
                     println!("stopped");
                     0
                 }
@@ -238,6 +258,7 @@ fn vmmbox_stop(cfg: &Config) -> i32 {
         Ok(p) => p,
         Err(e) => return fail(&e),
     };
+    let cfg = &vm_config(cfg, &exe);
     let driver: std::sync::Arc<dyn crate::driver::Driver> =
         std::sync::Arc::new(crate::driver::CliDriver::new(exe));
     let t = &cfg.timing.stop;
@@ -258,12 +279,17 @@ fn vmmbox_stop(cfg: &Config) -> i32 {
 
 /// Starts `agenticdesktop daemon` detached and follows its status until Ready (0) or error (1); a running app is followed the same way.
 fn start(cfg: &Config) -> i32 {
+    start_from(cfg, Instant::now())
+}
+
+/// [`start`], counting the time to Ready from `began` (a restart's includes its power off).
+fn start_from(cfg: &Config, began: Instant) -> i32 {
     if control::app_running(&cfg.files) {
         println!("already running; see `agenticdesktop status`");
-        return follow(cfg, Instance::Held, 0);
+        return follow(cfg, Instance::Held, 0, began);
     }
     match spawn_daemon() {
-        Ok(child) => follow(cfg, Instance::Spawned(child), 0),
+        Ok(child) => follow(cfg, Instance::Spawned(child), 0, began),
         Err(e) => fail(&format!("cannot start the daemon: {e}")),
     }
 }
@@ -285,14 +311,24 @@ impl Instance {
     }
 }
 
-fn follow(cfg: &Config, mut instance: Instance, restarts: u64) -> i32 {
-    follow_with(
+/// Follows to Ready and says how long it took, from `began`; `AGENTICDESKTOP_TIMING=1` adds the app's phases.
+fn follow(cfg: &Config, mut instance: Instance, restarts: u64, began: Instant) -> i32 {
+    let code = follow_with(
         cfg,
         &mut instance,
         restarts,
         TICK,
         Duration::from_secs(3600),
-    )
+    );
+    if code == 0 {
+        println!("Ready in {:.2} s", began.elapsed().as_secs_f64());
+        if std::env::var_os("AGENTICDESKTOP_TIMING").is_some_and(|v| !v.is_empty() && v != "0")
+            && let Some(t) = read_status(cfg).and_then(|s| s.timing)
+        {
+            eprintln!("{}", crate::timeline::summary(&t));
+        }
+    }
+    code
 }
 
 /// Follows `instance`'s status until Ready (0) or error (1), after at least `restarts` restarts.
@@ -356,6 +392,7 @@ fn follow_with(
 }
 
 fn restart(cfg: &Config) -> i32 {
+    let began = Instant::now();
     if control::app_running(&cfg.files) {
         // Restarts the app has done so far (of this app, not of a dead one).
         let before = read_status(cfg)
@@ -365,13 +402,13 @@ fn restart(cfg: &Config) -> i32 {
             return e;
         }
         // The app may be busy (a vmmbox call) before taking the request: wait for the restart to begin, then for Ready.
-        return follow(cfg, Instance::Held, before + 1);
+        return follow(cfg, Instance::Held, before + 1, began);
     }
     let code = vmmbox_stop(cfg);
     if code != 0 {
         return code;
     }
-    start(cfg)
+    start_from(cfg, began)
 }
 
 /// Runs `cmd` detached (own process group on unix, no console on Windows) so Ctrl+C or a closed terminal does not end it.
@@ -441,6 +478,23 @@ mod tests {
 
     fn p(args: &[&str]) -> Result<Cmd, String> {
         parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_wait_between_looks_starts_tight_and_stays_cheap_for_a_long_wait() {
+        let tick = Duration::from_millis(10);
+        assert_eq!(pace(tick, Duration::ZERO), tick);
+        assert_eq!(pace(tick, Duration::from_secs(4)), tick);
+        assert!(pace(tick, Duration::from_secs(30)) > tick);
+        assert_eq!(
+            pace(tick, Duration::from_secs(3600)),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            pace(Duration::from_secs(2), Duration::from_secs(3600)),
+            Duration::from_secs(2),
+            "never below the tick asked for"
+        );
     }
 
     #[test]

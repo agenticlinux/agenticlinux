@@ -80,7 +80,7 @@ ARG VARIANT=base
 ARG REPO_URL=https://github.com/ericcurtin/agenticlinux
 
 COPY usr /usr
-COPY packages.txt build.sh /tmp/
+COPY packages.txt build.sh setcap-from-rpmdb.sh /tmp/
 # mounted, not copied: the kernel RPMs would stay in a layer
 RUN --mount=type=bind,from=kernel,target=/run/kernel VARIANT="$VARIANT" REPO_URL="$REPO_URL" /tmp/build.sh
 

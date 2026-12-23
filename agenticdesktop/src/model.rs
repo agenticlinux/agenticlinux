@@ -88,7 +88,7 @@ pub enum State {
     Checking,
     Pulling,
     Starting,
-    /// The cloud image is downloading the full OS in the background.
+    /// The cloud image is downloading the full OS in the background (old image only).
     Staging,
     Configuring,
     Ready,
@@ -220,6 +220,35 @@ impl LastStop {
     }
 }
 
+/// How the last start went: milliseconds since the start of the cycle (the request, for a restart),
+/// each set once the phase was reached. Every field is optional so older readers and writers agree.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct StartTiming {
+    /// `cold` (no VM yet), `warm` (a stopped VM), `adopted` (a running VM), `legacy` (the staged old image).
+    pub kind: String,
+    /// A restart's power off, when this start followed one.
+    pub power_off_ms: Option<u64>,
+    /// vmmbox said what exists.
+    pub vm_found_ms: Option<u64>,
+    /// The image (and the QEMU bundle) were downloaded: only when this start had to pull.
+    pub pulled_ms: Option<u64>,
+    /// The VM runs (vmmbox started it and the guest let it log in).
+    pub vm_up_ms: Option<u64>,
+    /// `provision.sh` ran in the guest (desktop image only).
+    pub provisioned_ms: Option<u64>,
+    /// The first ssh connection to the guest is up (a forwarder's end is bound).
+    pub ssh_ok_ms: Option<u64>,
+    /// Both forwarders are bound.
+    pub forwarders_ready_ms: Option<u64>,
+    /// podman answered `_ping` through the forwarded socket.
+    pub podman_answers_ms: Option<u64>,
+    /// The gateway answered through the forwarded port.
+    pub gateway_answers_ms: Option<u64>,
+    /// Ready was published.
+    pub ready_ms: Option<u64>,
+}
+
 /// A download in progress: bytes so far, and of how many when that is known.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Progress {
@@ -239,6 +268,8 @@ pub struct Snapshot {
     pub restarts: u64,
     /// The last power off, this run's or the one before it.
     pub last_stop: Option<LastStop>,
+    /// The phases of the last start that reached Ready.
+    pub timing: Option<StartTiming>,
 }
 
 impl Snapshot {
@@ -252,6 +283,7 @@ impl Snapshot {
             openshell: OpenShellStatus::default(),
             restarts: 0,
             last_stop: None,
+            timing: None,
         }
     }
 }
@@ -278,6 +310,7 @@ pub struct StatusFile {
     pub openshell: OpenShellStatus,
     pub restarts: u64,
     pub last_stop: Option<LastStop>,
+    pub timing: Option<StartTiming>,
 }
 
 impl StatusFile {
@@ -295,6 +328,7 @@ impl StatusFile {
             openshell: s.openshell.clone(),
             restarts: s.restarts,
             last_stop: s.last_stop.clone(),
+            timing: s.timing.clone(),
         }
     }
 }

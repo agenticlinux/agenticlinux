@@ -1,11 +1,7 @@
-//! What runs in the guest through `vmmbox run <image> bash -c <script>`: the
-//! staging probe, the idempotent provisioning, the OpenShell certificate fetch,
-//! and the parsers of what they print.
-//!
-//! The VM shares the host user's home, so the guest's podman, OpenShell gateway
-//! and user manager would use the host's own files there. The provisioning
-//! ([`isolate_script`]) keeps them in `/var/lib/agenticdesktop/<uid>` instead,
-//! writing only under /etc and /var/lib.
+//! What runs in the guest through `vmmbox run <image> bash -c <script>`: the desktop image's
+//! `provision.sh`, the old image's scripts, and the parsers of what they print. The VM shares the
+//! host user's home, so provisioning ([`provision_script`], or [`isolate_script`] on the old
+//! image) keeps the guest's podman and gateway files in `/var/lib/agenticdesktop/<uid>`.
 
 use crate::config::GATEWAY_PORT;
 use crate::model::Progress;
@@ -13,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 
 /// First line of each script. The tests' fake vmmbox tells scripts apart by it.
+pub const PROVISION_MARK: &str = "# agenticdesktop:provision";
 pub const PROBE_MARK: &str = "# agenticdesktop:probe";
 pub const SAMPLE_MARK: &str = "# agenticdesktop:sample";
 pub const LAYERS_MARK: &str = "# agenticdesktop:layers";
@@ -22,10 +19,14 @@ pub const KICK_MARK: &str = "# agenticdesktop:kick";
 pub const ISOLATE_MARK: &str = "# agenticdesktop:isolate";
 pub const PING_MARK: &str = "# agenticdesktop:ping";
 pub const PODMAN_LOG_MARK: &str = "# agenticdesktop:journal";
+pub const GATEWAY_MARK: &str = "# agenticdesktop:gateway";
 pub const PREPARE_STOP_MARK: &str = "# agenticdesktop:prepare-stop";
 
 /// Seconds a guest unit gets to stop before it is killed (the default is 45).
 pub const GUEST_STOP_TIMEOUT_SECS: u32 = 8;
+
+/// The desktop image's provisioning script, run as root once per start.
+pub const PROVISION_PATH: &str = "/usr/lib/agenticdesktop/provision.sh";
 
 /// The guest's own directory for what must not live in the shared home:
 /// `<STATE_ROOT>/<uid>/{config,state,data,containers}`.
@@ -52,15 +53,85 @@ set -a; . "$agd_env"; set +a"#
     )
 }
 
+/// Shell text that gives a command run over a plain ssh login the variables of a session, when the
+/// login brought none: rootless podman looks for the user's runtime directory and its bus, and
+/// without them warns that there is no systemd user session.
+const SESSION_ENV: &str = r#"if [ -z "${XDG_RUNTIME_DIR:-}" ]; then XDG_RUNTIME_DIR=/run/user/$(id -u); export XDG_RUNTIME_DIR; fi
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus; export DBUS_SESSION_BUS_ADDRESS; fi"#;
+
 /// The argv of `vmmbox run <image> ...` that runs the guest's `tool` with `args`
-/// verbatim, in the isolated environment of [`isolate_script`].
+/// verbatim, in the isolated environment [`isolate_script`] or `provision.sh` set up.
 pub fn tool_argv(tool: &str, args: &[OsString]) -> Vec<OsString> {
-    let script = format!("{}\nexec {tool} \"$@\"", load_env(tool));
+    let script = format!("{}\n{SESSION_ENV}\nexec {tool} \"$@\"", load_env(tool));
     ["sh", "-c", &script, "agenticdesktop"]
         .into_iter()
         .map(OsString::from)
         .chain(args.iter().cloned())
         .collect()
+}
+
+/// The argv of `vmmbox run <image> ...` for a shell in the guest, with the session variables.
+pub fn shell_argv() -> Vec<OsString> {
+    let script = format!("{SESSION_ENV}\nexec bash");
+    ["sh", "-c", &script, "agenticdesktop"]
+        .into_iter()
+        .map(OsString::from)
+        .collect()
+}
+
+/// The host account the desktop image provisions the guest for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub user: String,
+    pub uid: u32,
+    pub gid: u32,
+    /// The host home directory, at the path the guest sees it.
+    pub home: String,
+}
+
+/// Runs the image's `provision.sh` as root for `account`: idempotent, and quick when nothing changes.
+/// Exits 127 when the guest has no such script.
+pub fn provision_script(account: &Account) -> String {
+    format!(
+        r#"{PROVISION_MARK}
+p={PROVISION_PATH}
+if [ ! -f "$p" ]; then echo "$p does not exist in the VM" >&2; exit 127; fi
+exec sudo -n env VMMBOX_USER={} VMMBOX_UID={} VMMBOX_GID={} VMMBOX_HOME={} "$p"
+"#,
+        sh_quote(&account.user),
+        account.uid,
+        account.gid,
+        sh_quote(&account.home),
+    )
+}
+
+/// What `provision.sh` reported.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Provisioned {
+    /// A running unit needs a restart for what was written (the script does that itself).
+    pub isolation_changed: bool,
+    /// Something was written that only the next guest boot applies.
+    pub next_boot_changed: bool,
+    /// The guest's directory for this user.
+    pub state: String,
+}
+
+/// The status lines of a successful `provision.sh`; `None` when it did not print them.
+pub fn parse_provision(stdout: &str) -> Option<Provisioned> {
+    let mut seen = false;
+    let mut p = Provisioned::default();
+    for line in stdout.lines() {
+        match line.trim().split_once('=') {
+            Some(("isolation", v)) => {
+                seen = true;
+                p.isolation_changed = v == "changed";
+            }
+            Some(("next_boot", v)) => p.next_boot_changed = v == "changed",
+            Some(("state", v)) => p.state = v.to_string(),
+            _ => {}
+        }
+    }
+    seen.then_some(p)
 }
 
 /// Says which OS the guest runs and how the stage service is doing: only the
@@ -372,6 +443,18 @@ exit 0
     )
 }
 
+/// Whether the gateway listens in the guest, for a host with no ssh to forward through: `gateway=ok`, else exit 1.
+pub fn gateway_script() -> String {
+    format!(
+        r#"{GATEWAY_MARK}
+(exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null || {{ echo "the openshell gateway does not listen on 127.0.0.1:{port}" >&2; exit 1; }}
+echo gateway=ok
+exit 0
+"#,
+        port = crate::config::GATEWAY_PORT
+    )
+}
+
 /// The last lines podman.service said, for the error shown (always exit 0).
 pub fn podman_log_script() -> String {
     format!(
@@ -645,12 +728,58 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
         assert!(layers_script("x; reboot").contains("'docker://x; reboot'"));
     }
 
+    fn account() -> Account {
+        Account {
+            user: "eric".into(),
+            uid: 1000,
+            gid: 1001,
+            home: "/Users/eric".into(),
+        }
+    }
+
+    #[test]
+    fn provisioning_runs_the_image_script_as_root_with_the_account_and_says_when_it_is_missing() {
+        let s = provision_script(&account());
+        assert!(
+            s.contains(
+                "exec sudo -n env VMMBOX_USER='eric' VMMBOX_UID=1000 VMMBOX_GID=1001 VMMBOX_HOME='/Users/eric' \"$p\""
+            ),
+            "{s}"
+        );
+        assert!(
+            s.contains("p=/usr/lib/agenticdesktop/provision.sh\n"),
+            "{s}"
+        );
+        assert!(s.contains("exit 127"), "{s}");
+        // A home with a quote in it stays one word.
+        let odd = Account {
+            home: "/Users/o'neil".into(),
+            ..account()
+        };
+        assert!(provision_script(&odd).contains(r"VMMBOX_HOME='/Users/o'\''neil'"));
+    }
+
+    #[test]
+    fn the_provisioning_status_lines_are_parsed_and_their_absence_is_told() {
+        let p = parse_provision(
+            "isolation=changed\nnext_boot=same\nstate=/var/lib/agenticdesktop/1000\n",
+        )
+        .unwrap();
+        assert!(p.isolation_changed && !p.next_boot_changed);
+        assert_eq!(p.state, "/var/lib/agenticdesktop/1000");
+        let p = parse_provision("isolation=same\nnext_boot=changed\n").unwrap();
+        assert!(!p.isolation_changed && p.next_boot_changed);
+        assert_eq!(parse_provision("hello\n"), None);
+        assert_eq!(parse_provision(""), None);
+    }
+
     #[test]
     fn every_script_has_its_mark_and_is_valid_shell_text() {
         for (script, mark) in [
             (probe_script(), PROBE_MARK),
             (sample_script(), SAMPLE_MARK),
             (layers_script("docker.io/x/y:z"), LAYERS_MARK),
+            (provision_script(&account()), PROVISION_MARK),
             (isolate_script(), ISOLATE_MARK),
             (podman_script(false), PODMAN_MARK),
             (podman_script(true), PODMAN_MARK),
@@ -852,6 +981,28 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
         let podman = tool_argv("podman", &[]);
         assert!(podman[2].to_str().unwrap().contains("/podman.env"));
         assert!(podman[2].to_str().unwrap().ends_with("exec podman \"$@\""));
+    }
+
+    #[test]
+    fn the_guest_commands_get_the_session_variables_when_the_login_has_none() {
+        for argv in [tool_argv("podman", &[]), shell_argv()] {
+            let script = argv[2].to_str().unwrap();
+            assert!(
+                script.contains(r#"[ -z "${XDG_RUNTIME_DIR:-}" ]"#)
+                    && script.contains("XDG_RUNTIME_DIR=/run/user/$(id -u)"),
+                "{script}"
+            );
+            assert!(
+                script.contains(r#"[ -S "$XDG_RUNTIME_DIR/bus" ]"#)
+                    && script.contains("DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus"),
+                "{script}"
+            );
+        }
+        let shell = shell_argv();
+        assert!(shell[2].to_str().unwrap().ends_with("exec bash"));
+        // The runtime directory is set before podman runs.
+        let s = tool_argv("podman", &[])[2].to_str().unwrap().to_string();
+        assert!(s.find("XDG_RUNTIME_DIR=/run").unwrap() < s.find("exec podman").unwrap());
     }
 
     #[cfg(unix)]
