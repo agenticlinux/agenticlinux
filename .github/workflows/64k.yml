@@ -37,7 +37,7 @@ jobs:
       - name: Newest Fedora kernel
         id: nvr
         run: |
-          nvr=$(docker run --rm "quay.io/fedora/fedora:$FEDORA" \
+          nvr=$(.github/retry.sh docker run --rm "quay.io/fedora/fedora:$FEDORA" \
             dnf -q repoquery --latest-limit=1 --qf '%{version}-%{release}\n' kernel | tail -n 1)
           [[ "$nvr" =~ ^[0-9][0-9.]*-[0-9][0-9.]*\.fc$FEDORA$ ]] || { echo "unexpected kernel version '$nvr'" >&2; exit 1; }
           echo "nvr=$nvr" >> "$GITHUB_OUTPUT"
