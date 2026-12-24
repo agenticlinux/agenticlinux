@@ -36,8 +36,7 @@ VM's (see the launchers below), much as Podman Desktop's `podman` is the one of 
 | Linux (x86_64, aarch64) | tarball with `install.sh`, or Homebrew formula | the tray needs a StatusNotifierItem host (GNOME needs its AppIndicator extension) |
 
 The Homebrew and Scoop packages depend on vmmbox. The `.dmg` and the `.msix`
-bundle a vmmbox release pinned in `packaging/vmmbox.pin`. The pin names 0.1.46,
-which has no `ps --json`, so bump it before relying on the bundled copy.
+bundle a vmmbox release pinned in `packaging/vmmbox.pin`.
 
 The packages are only workflow artifacts. Nothing is published.
 
