@@ -373,7 +373,7 @@ The scripts in `ci/` are what continuous integration runs:
 |---|---|
 | `ci/adopt.sh BASE` | Builds `examples/Dockerfile` on `BASE`, which runs `cargo test --locked` and `bootc container lint`, then checks the binary and that the three units are enabled. Passed on `quay.io/fedora/fedora-bootc:44` and `quay.io/centos-bootc/centos-bootc:stream10`. |
 | `ci/check-install.sh` | Runs `make install` into a scratch `DESTDIR`, compares the file list and modes with `ci/installed-files.txt`, then runs `make uninstall` and checks nothing is left. |
-| `ci/distro-test.sh IMAGE` | In docker, installs the distribution's own Rust, then `cargo test --locked` and `make build`. Passed with Fedora 44, CentOS Stream 10, Debian 13 (Rust 1.85.1), Ubuntu 26.04 (Rust 1.93.1) and Arch Linux; a distribution whose Rust is older than 1.85 is reported as skipped. |
+| `ci/distro-test.sh IMAGE` | In docker, installs the distribution's own Rust, then `cargo test --locked` and `make build`. Passed with Fedora 44 and CentOS Stream 10; a distribution whose Rust is older than 1.85 is reported as skipped. |
 | `ci/licenses.sh` | `cargo deny check licenses` against `deny.toml`. |
 
 Recovery was verified under qemu on aarch64 with HVF (no emulation), on a Fedora

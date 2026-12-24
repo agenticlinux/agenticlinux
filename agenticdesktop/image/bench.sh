@@ -27,18 +27,16 @@ summary() { # LABEL FILE: min/median/max per column
   done
 }
 
-tmp=$(mktemp -d)
-trap 'rig_cleanup; rm -rf "$tmp"' EXIT
 run > /dev/null # pulls the image
 "$vmmbox" stop agenticlinux > /dev/null 2>&1 || true
 for _ in $(seq "$runs"); do
   "$vmmbox" rm -f agenticlinux > /dev/null 2>&1
-  run >> "$tmp/cold"
+  run >> "$work/cold"
   "$vmmbox" stop agenticlinux > /dev/null 2>&1
 done
 for _ in $(seq "$runs"); do
-  run >> "$tmp/warm"
+  run >> "$work/warm"
   "$vmmbox" stop agenticlinux > /dev/null 2>&1
 done
-summary "first boot, ssh" "$tmp/cold"
-summary "later boot, ssh" "$tmp/warm"
+summary "first boot, ssh" "$work/cold"
+summary "later boot, ssh" "$work/warm"

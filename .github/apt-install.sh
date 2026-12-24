@@ -1,9 +1,7 @@
 #!/bin/bash
-# apt-get update and install from Ubuntu's own sources only. A hosted runner
-# also carries third-party sources (packages.microsoft.com and others) that
-# nothing here installs from, and apt-get update fails when any one of them
-# does: packages.microsoft.com answered 403 for three attempts in a row, so
-# the whole step failed on a repository it never needed.
+# Install from Ubuntu's own sources only: the runner's third-party ones can
+# answer 403, which fails the update. Update first, as stale lists 404; no
+# Recommends, to fetch only what is asked for.
 set -euo pipefail
 
 parts=$(mktemp -d)
@@ -24,5 +22,12 @@ fi
 
 # A sourceparts file is read only if it ends in .list or .sources
 opts=(-o "Dir::Etc::sourcelist=/dev/null" -o "Dir::Etc::sourceparts=$parts")
-sudo apt-get "${opts[@]}" update
-sudo apt-get "${opts[@]}" install -y --no-install-recommends "$@"
+for i in 1 2 3; do
+  # Azure's resolver can time out on *.ubuntu.com for hours: use a public one then
+  timeout 30 getent hosts archive.ubuntu.com >/dev/null ||
+    sudo resolvectl dns eth0 1.1.1.1 8.8.8.8 || true
+  sudo apt-get "${opts[@]}" update &&
+    sudo apt-get "${opts[@]}" install -y --no-install-recommends "$@" && exit
+  [ "$i" -lt 3 ] || exit 1
+  sleep 30
+done

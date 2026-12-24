@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -158,10 +159,12 @@ impl Service {
     pub fn start(config: &Path, socket: &Path) -> Service {
         let mut s = Service(Command::new(BIN).arg("serve").arg("--socket").arg(socket).arg("--system-config").arg(config).spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(600);
-        while !socket.exists() && s.0.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        // the file exists before the service accepts and opens it to other users
+        let ready = || UnixStream::connect(socket).is_ok() && socket.metadata().is_ok_and(|m| m.mode() & 0o777 == 0o666);
+        while !ready() {
+            assert!(s.0.try_wait().unwrap().is_none() && Instant::now() < deadline, "the service did not start");
             std::thread::sleep(Duration::from_millis(25));
         }
-        assert!(socket.exists(), "the service did not start");
         s
     }
 }

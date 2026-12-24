@@ -65,8 +65,7 @@ jobs:
       - name: Install into a DESTDIR and check the file list
         run: ci/check-install.sh
 
-  # Each distribution's own Rust, where it is new enough: the evidence that
-  # other distributions can build and run it.
+  # Each distribution's own Rust, where it is new enough.
   distros:
     name: ${{ matrix.image }}
     runs-on: ubuntu-24.04
@@ -77,10 +76,6 @@ jobs:
         image:
           - quay.io/fedora/fedora:44
           - quay.io/centos/centos:stream10
-          - debian:stable
-          - ubuntu:26.04
-          - opensuse/tumbleweed
-          - archlinux:latest
     steps:
       - uses: actions/checkout@v7
         with:

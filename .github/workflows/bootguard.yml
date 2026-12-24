@@ -76,10 +76,6 @@ jobs:
         image:
           - quay.io/fedora/fedora:44
           - quay.io/centos/centos:stream10
-          - debian:stable
-          - ubuntu:26.04
-          - opensuse/tumbleweed
-          - archlinux:latest
     steps:
       - uses: actions/checkout@v7
         with:

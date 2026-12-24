@@ -122,25 +122,9 @@ jobs:
         with:
           variant: ${{ matrix.variant }}
       - if: runner.arch == 'X64'
-        # The runner image's package lists are as old as the image, and the
-        # mirror drops a .deb as soon as noble-updates replaces it, so an
-        # install against those lists has 404'd (every x86_64 job of one run,
-        # on qemu's gstreamer Recommends). Refresh the lists first; skip the
-        # Recommends, which are audio and GUI, so only what the tests use is
-        # fetched: qemu, its tools and the OVMF firmware smoke.sh boots with.
-        # Azure's resolver has timed out on *.ubuntu.com for hours; fall back
-        # to a public one then, or apt spends 47 minutes in timeouts.
-        # Only Ubuntu's own sources are used: the runner image also lists
-        # packages.microsoft.com, which answered 403 three times in a row and
-        # failed apt-get update, though nothing here comes from it.
+        # qemu, its tools and the OVMF firmware smoke.sh boots with
         run: |
-          for i in 1 2 3; do
-            timeout 30 getent hosts archive.ubuntu.com >/dev/null ||
-              sudo resolvectl dns eth0 1.1.1.1 8.8.8.8
-            .github/apt-install.sh qemu-system-x86 qemu-utils ovmf && break
-            [ "$i" -lt 3 ] || exit 1
-            sleep 30
-          done
+          .github/apt-install.sh qemu-system-x86 qemu-utils ovmf
           sudo chmod a+rw /dev/kvm
       - if: runner.arch == 'X64'
         name: Install into a qcow2
@@ -365,19 +349,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.setup.outputs.tag }}
-        run: |
-          for i in $(seq 5); do
-            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber agenticlinux-* && break
-            [ "$i" -lt 5 ] || exit 1
-            sleep 60
-          done
+        run: .github/retry.sh gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber agenticlinux-*
 
-  # The AgenticDesktop guest image (agenticdesktop/image) for vmmbox's agenticlinux:desktop:
-  # agenticlinux-desktop-<arch>.qcow2 and its .sha256 on the release. Not fatal while it is new.
+  # The guest image for vmmbox's agenticlinux:desktop; without it the release stays a draft
   desktop-image:
     needs: [setup, release]
     timeout-minutes: 60
-    continue-on-error: true
     permissions:
       contents: write
     strategy:
@@ -389,26 +366,20 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/free-disk-space
       - uses: ./.github/actions/setup-buildx
+      - name: Install qemu-img
+        run: .github/apt-install.sh qemu-utils
       - name: Build the image
         # build.sh retries the build itself; Docker only (the install step runs a
         # privileged container with loop devices)
         run: agenticdesktop/image/build.sh "$RUNNER_TEMP/desktop-image"
       - name: Check the image
-        # shellcheck on the scripts, provision.sh against a scratch root and the qcow2
-        # itself; the boot through vmmbox is skipped (no pinned Linux vmmbox here). A
-        # failure is shown but does not stop the upload while the job is new
-        continue-on-error: true
+        # Without the boot test: no pinned Linux vmmbox here
         run: agenticdesktop/image/test.sh "$RUNNER_TEMP/desktop-image"
       - name: Upload to release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.setup.outputs.tag }}
-        run: |
-          for i in $(seq 5); do
-            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP"/desktop-image/agenticlinux-desktop-* && break
-            [ "$i" -lt 5 ] || exit 1
-            sleep 60
-          done
+        run: .github/retry.sh gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP"/desktop-image/agenticlinux-desktop-*
 
   publish:
     needs: [setup, iso, desktop-image]
@@ -416,12 +387,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.setup.outputs.tag }}
-        run: |
-          for i in $(seq 5); do
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest && break
-            [ "$i" -lt 5 ] || exit 1
-            sleep 60
-          done
+        run: .github/retry.sh gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

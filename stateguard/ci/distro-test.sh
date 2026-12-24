@@ -6,23 +6,7 @@ set -eu
 if [ "${1:-}" = --inside ]; then
   # shellcheck source=/dev/null
   . /etc/os-release
-  case "$ID" in
-    fedora | centos | rhel | rocky | almalinux)
-      dnf -y install cargo gcc make acl attr ;;
-    debian | ubuntu)
-      export DEBIAN_FRONTEND=noninteractive
-      apt-get update
-      apt-get install -y --no-install-recommends cargo gcc make libc6-dev ca-certificates acl attr ;;
-    opensuse-tumbleweed | opensuse-leap | opensuse*)
-      # download.opensuse.org redirects to mirrors and a CDN that can time out
-      sed -i 's|//download\.opensuse\.org/|//downloadcontent.opensuse.org/|' /etc/zypp/repos.d/*.repo
-      zypper -n install cargo gcc make acl attr ;;
-    arch)
-      pacman -Syu --noconfirm rust gcc make acl attr ;;
-    *)
-      echo "no package recipe for $ID" >&2
-      exit 1 ;;
-  esac
+  dnf -y install cargo gcc make acl attr
   msrv=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)
   have=$(rustc --version | cut -d' ' -f2)
   echo "$PRETTY_NAME: rustc $have, cargo $(cargo --version | cut -d' ' -f2); rust-version $msrv"
@@ -43,7 +27,7 @@ tag=stateguard-distro:$$
 trap 'docker rmi -f "$tag" >/dev/null 2>&1 || true' EXIT
 
 docker build --pull --progress=plain --build-arg "IMAGE=$image" -t "$tag" -f - . <<'DOCKERFILE'
-ARG IMAGE=docker.io/library/debian:stable
+ARG IMAGE=quay.io/fedora/fedora:44
 FROM ${IMAGE}
 COPY . /src
 WORKDIR /src

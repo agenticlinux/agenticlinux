@@ -14,13 +14,7 @@ runs:
       env:
         NAME: ${{ inputs.name }}
       run: |
-        # As in Build: refresh the lists first, a stale one has 404'd, and
-        # from Ubuntu's sources only (a third-party one answered 403)
-        for i in 1 2 3; do
-          .github/apt-install.sh qemu-utils && break
-          [ "$i" -lt 3 ] || exit 1
-          sleep 30
-        done
+        .github/apt-install.sh qemu-utils
         # The 16k and 64k jobs still hold their image
         docker system prune -af
         rm -f "$RUNNER_TEMP/image.tar"
