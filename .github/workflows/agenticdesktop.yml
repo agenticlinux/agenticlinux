@@ -8,6 +8,7 @@ on:
       - agenticdesktop/**
       - .github/workflows/agenticdesktop.yml
   push:
+    branches: [main]
     paths:
       - agenticdesktop/**
       - .github/workflows/agenticdesktop.yml

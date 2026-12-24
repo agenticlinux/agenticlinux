@@ -66,12 +66,8 @@ else
   echo "first boot of a fresh VM: first ssh command after $(ssh_ms "$work/first.log") ms"
   check "the first ssh command worked" grep -q "ssh command ok" "$work/first.log"
   # the VM is up: the checks run in it
-  if timeout 900 "$vmmbox" run "agenticlinux:$variant" bash guest-checks.sh > "$work/guest.log" 2>&1; then
-    pass=$((pass + 1))
-  else
-    fail=$((fail + 1))
-    echo "FAIL: guest checks" >&2
-  fi
+  guest_checks() { timeout 900 "$vmmbox" run "agenticlinux:$variant" bash guest-checks.sh > "$work/guest.log" 2>&1; }
+  check "guest checks" guest_checks
   grep -v '^vmmbox timing' "$work/guest.log" || true
 
   if "$vmmbox" stop agenticlinux > /dev/null 2>&1; then
