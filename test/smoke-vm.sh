@@ -32,11 +32,10 @@ set -eux
 #
 # A 0.8b model at default sampling now and then never emits its end token and
 # generates until the context is full, hours away.
-# Bound every agent's turn at 4096 tokens: OpenCode takes the limit from these
-# variables (it would otherwise ask for 32k and llama-server lets a request's
-# max_tokens override its own --n-predict), OpenClaw's onboarding writes
-# maxTokens 4096 into its config.
-client_env="LLMMAN_CONTEXT_LENGTH=65536 OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=4096"
+# Bound the agent's turn at 4096 tokens: goose takes the limit from this
+# variable (llama-server lets a request's max_tokens override its own
+# --n-predict).
+client_env="LLMMAN_CONTEXT_LENGTH=65536 GOOSE_MAX_TOKENS=4096"
 as_test() { runuser -l test -c "$client_env $*"; }
 
 # The container job passes the workflow's token as GH_TOKEN for llmman's GitHub
@@ -146,9 +145,9 @@ bootc status
 # which is all the arm64, 16k and 64k jobs can check. The VM is an installed
 # system, so there it is the /etc the install left.
 test "$(systemctl is-enabled bootc-fetch-apply-updates.timer)" = enabled
-for c in "sbx version" "llmman --version" "herdr --version" "opencode --version" \
-         "openclaw --version" "goose --version" \
+for c in "sbx version" "llmman --version" "herdr --version" "goose --version" \
          "codexbar --version" "qemu-img --version" "openshell --version" "nvkectl version" \
+         "openshell-console -help" \
          "nerdctl --version" "kind version" "kubectl version --client" "helm version" "clusterctl version"; do
   retry as_test "$c"
 done
@@ -167,10 +166,7 @@ else
   test ! -e /usr/bin/agenticlinux-k8s
 fi
 
-# The OpenClaw gateway's pre-start migration: shipped, and a no-op without state
-test -f /usr/lib/systemd/user/openclaw-gateway.service.d/10-agenticlinux-migrate.conf
-as_test /usr/libexec/openclaw-gateway-migrate
-test ! -e /home/test/.local/state/agenticlinux
+test -f /usr/share/openshell-console/index.html
 
 # The desktop apps: launcher, menu entry, and every shared library of the
 # binary resolved; without a display that is as far as a check can go.
@@ -182,7 +178,6 @@ while read -r bin entry exe; do
     exit 1
   fi
 done <<EOF
-opencode-desktop     ai.opencode.desktop   bin/opencode-desktop
 goose-desktop        Goose                 lib/Goose/Goose
 google-chrome-stable google-chrome         lib/google-chrome/chrome
 codexbar-linux       com.steipete.CodexBar bin/codexbar-linux
@@ -295,23 +290,9 @@ if [ "$inference" != 0 ]; then
   # has answered 429, which three quick tries do not outlast
   patiently as_test "llmman pull qwen3.5:0.8b"
   prompt="Reply with exactly the word OK and nothing else"
-  for c in "opencode -- run '$prompt'" \
-           "openclaw -- agent --local -m '$prompt'"; do
-    agent=${c%% *}
-    launch="timeout 1800 llmman launch $agent --model qwen3.5:0.8b"
-    if [ "$agent" = openclaw ]; then
-      # No tools: the turn only asks for a word, and a 0.8b model that has
-      # them calls one with bad arguments (write on a directory, ls on a
-      # doubled path) until OpenClaw aborts, on every retry. Deny all, not one
-      # group at a time. After llmman has onboarded (a launch that runs no
-      # turn): it skips that when openclaw.json exists. tools.deny leaves Tool
-      # Search on (tool_search, tool_describe), which the model misuses the
-      # same way, so switch it off too. --merge keeps the tools profile.
-      retry as_test "$launch -- --version"
-      as_test "openclaw config set tools '{\"deny\":[\"*\"],\"toolSearch\":false}' --strict-json --merge"
-    fi
-    retry as_test "$launch ${c#* }"
-  done
+  # No extensions, so no tools: the turn only asks for a word, and a 0.8b model
+  # that has them calls one with bad arguments
+  retry as_test "timeout 1800 llmman launch goose --model qwen3.5:0.8b -- run --no-session --no-profile -t '$prompt'"
 fi
 
 # stateguard: its units are up, a deletion under /var can be undone, homes are not

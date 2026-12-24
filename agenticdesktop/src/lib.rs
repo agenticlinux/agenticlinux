@@ -3,6 +3,7 @@
 
 pub mod actions;
 pub mod app;
+pub mod apps;
 pub mod cli;
 pub mod config;
 pub mod control;
@@ -11,12 +12,14 @@ pub mod engine;
 pub mod exes;
 pub mod files;
 pub mod forward;
+pub mod gate;
 pub mod guest;
 pub mod icon;
 pub mod launcher;
 pub mod launchers;
 pub mod log;
 pub mod model;
+pub mod opening;
 pub mod ping;
 pub mod poweroff;
 pub mod pull;

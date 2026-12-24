@@ -5,13 +5,11 @@
 <h1 align="center">AgenticLinux</h1>
 
 A Linux desktop built for working with AI agents. Everything is there on
-first boot: the `opencode`, `openclaw` and `goose` agents,
-[herdr](https://herdr.dev) to run them side by side,
-[CodexBar](https://codex.bar) to keep an eye on their usage limits, the
-[OpenCode](https://opencode.ai) and [Goose](https://goose-docs.ai) desktop
-apps, Google Chrome,
-[llmman](https://github.com/llmmanorg/llmman) to run models locally or connect
-any agent to any provider, [Docker Engine](https://docs.docker.com/engine/)
+first boot: the `goose` agent and its [desktop app](https://goose-docs.ai),
+[herdr](https://herdr.dev) to run agents side by side,
+[CodexBar](https://codex.bar) to keep an eye on their usage limits, Google
+Chrome, [llmman](https://github.com/llmmanorg/llmman) to run models locally or
+connect any agent to any provider, [Docker Engine](https://docs.docker.com/engine/)
 (rootful and [rootless](https://docs.docker.com/engine/security/rootless/)) and
 [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/),
 [OpenShell](https://github.com/NVIDIA/OpenShell) and
@@ -20,7 +18,8 @@ any agent to any provider, [Docker Engine](https://docs.docker.com/engine/)
 [nvkectl](https://docs.nvidia.com/nvke/) to run GPU Kubernetes clusters (and
 `agenticlinux-k8s` for a single-node one on your own machine),
 GPU runtimes for Vulkan, ROCm and NVIDIA/CUDA, and a full developer
-toolset.
+toolset. [AgenticDesktop](#agenticdesktop) adds OpenClaw, OpenCode and Hermes,
+each in an OpenShell sandbox, at a click.
 
 AgenticLinux is a [bootc](https://bootc-dev.github.io/bootc/) image: the whole
 OS ships as a container, so updates are atomic and rollback is one command.
@@ -31,12 +30,6 @@ It is built from Fedora 45 (or Fedora 44) packages on the
 images, or from CentOS Stream 10 packages (with EPEL) on the
 [centos-bootc](https://quay.io/repository/centos-bootc/centos-bootc) image,
 and available for x86_64 and aarch64.
-
-<p align="center">
-  <a href="https://github.com/ericcurtin/ericcurtin.github.io/releases/download/assets/openclaw-web.mp4">
-    <img src="https://github.com/ericcurtin/ericcurtin.github.io/releases/download/assets/openclaw-web.webp" alt="OpenClaw's web Control UI on the AgenticLinux KDE desktop, asked to check the machine's health, turn on automatic OS updates and reclaim Docker disk (click for the video)" width="900">
-  </a>
-</p>
 
 ## Quick start
 
@@ -53,8 +46,8 @@ and available for x86_64 and aarch64.
 3. Run an agent on a local model, or on any hosted provider:
 
    ```sh
-   llmman launch opencode --model qwen3.8
-   llmman launch opencode --provider openrouter --model qwen/qwen3-coder
+   llmman launch goose --model qwen3.8
+   llmman launch goose --provider openrouter --model qwen/qwen3-coder
    ```
 
 Each variant is an image tag, `docker.io/ericcurtin044/agenticlinux:<tag>`. The
@@ -120,28 +113,17 @@ minor release.
 ## Signing in to the agents
 
 On a local model, through `llmman launch`, the agents need no account.
-Otherwise sign in once per agent:
-
-- `opencode`: `/connect` in its TUI.
-- `openclaw`: `openclaw onboard`.
-- `goose`: `goose configure`.
-- `llmman`: export the provider's key (`OPENROUTER_API_KEY`, ...) before
-  `llmman launch --provider ...`; `llmman providers` shows which are set.
-
-The OpenCode app asks you to sign in when it first starts. Credentials stay in
-your home directory, which [updates](#updates) leave alone.
+Otherwise run `goose configure` once, or, before `llmman launch --provider ...`,
+export the provider's key (`OPENROUTER_API_KEY`, ...); `llmman providers` shows
+which are set. Credentials stay in your home directory, which
+[updates](#updates) leave alone.
 
 ## Desktop apps
 
-The desktop apps of the agents that publish an RPM are installed from it,
-and start from the applications menu or as `opencode-desktop` and
-`goose-desktop`:
-
-- **OpenCode**: its RPM installs the app as `/usr/bin/opencode`; it is renamed to
-  `opencode-desktop`, and `opencode` is the command line agent.
-- **Goose**: its RPM installs under `/usr/lib` and carries the `goose`
-  CLI, which `/usr/bin/goose` links to, so the CLI and the app are always
-  the same version.
+Goose's desktop app is installed from its RPM, and starts from the applications
+menu or as `goose-desktop`. It installs under `/usr/lib` and carries the `goose`
+CLI, which `/usr/bin/goose` links to, so the CLI and the app are always the same
+version.
 
 **CodexBar** shows the agents' usage limits and spend in the tray, or with
 `codexbar usage` in a terminal. It starts at login (see its Settings); GNOME
@@ -168,6 +150,13 @@ Two daemons, with separate images and containers:
   `rootless` context. Switch back with `docker context use default`. To
   keep it running after logout, run `sudo loginctl enable-linger "$USER"`.
 
+## AgenticDesktop
+
+[agenticdesktop](agenticdesktop/README.md) runs AgenticLinux in a VM on macOS,
+Windows or Linux, from the tray. Its status page has an icon each for OpenClaw,
+OpenCode, Hermes and OpenShell. A first click on an agent pulls its container
+image and runs it in an OpenShell sandbox.
+
 ## Sandboxes
 
 - **Docker Sandboxes** (`sbx`) runs an agent in a microVM with its own Docker
@@ -181,11 +170,15 @@ Two daemons, with separate images and containers:
   ```sh
   systemctl --user enable --now openshell-gateway
   openshell gateway add --local https://127.0.0.1:17670
-  openshell sandbox create -- opencode
+  openshell sandbox create
   ```
 
   For rootless Podman also run `systemctl --user enable --now podman.socket`.
   See OpenShell's [documentation](https://docs.nvidia.com/openshell/).
+  Its web UI, the [OpenShell Dashboard](https://github.com/ai-openshell/console),
+  is included. [AgenticDesktop](#agenticdesktop) opens it from its VM, behind a
+  gate. Do not run it here with its login off: it acts with your certificate, and
+  any user of the machine can reach a loopback port.
 - **Kata Containers** (Fedora variants) runs each container in its own
   lightweight VM, through `containerd-shim-kata-v2` for containerd, CRI-O and
   Kubernetes (not set up for Docker). Its initrd is built at boot, for the
@@ -352,12 +345,9 @@ The default tags (`kde`, `gnome`, ...) moved from Fedora 44 to Fedora 45, so a
 machine that followed one is taken to Fedora 45 by its next `bootc upgrade`.
 To stay on Fedora 44, switch to its `fedora44-` tag first.
 
-OpenClaw's state in `~/.openclaw` can need migrating by a new release. Before
-its gateway starts, the image runs `openclaw doctor --fix` once per OpenClaw
-version, after backing up each database beside itself. A rollback leaves the
-migrated state, which the older release refuses: stop the gateway, put each
-database's newest `*.pre-startup-migration-*.bak` back in its place, and delete
-`~/.local/state/agenticlinux/openclaw-doctor-version`.
+OpenClaw and OpenCode are no longer in the image. An update leaves their files
+in your home directory, but the commands and the OpenCode app go away, and a
+user unit that ran `openclaw` no longer starts.
 
 Updates are automatic. bootc's timer, `bootc-fetch-apply-updates.timer`, is on in
 every image. It checks an hour after boot and then eight hours after each earlier

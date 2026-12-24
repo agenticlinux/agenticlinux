@@ -2,9 +2,9 @@
 
 The VM that AgenticDesktop (and `vmmbox run agenticlinux:desktop`) starts: the distribution's
 bootc image (`quay.io/fedora/fedora-bootc:45`) with cloud-init, rootless podman and the OpenShell
-CLI and gateway, trimmed to boot fast, installed into an xfs root with UEFI boot like the other
-cloud assets. An ordinary cloud-init VM: vmmbox seeds it at the first boot (user, ssh key, home
-share) through NoCloud. It is not the AgenticLinux desktop, and unlike `cloud/` it never stages
+CLI, gateway and Dashboard, trimmed to boot fast, installed into an xfs root with UEFI boot like the
+other cloud assets. An ordinary cloud-init VM: vmmbox seeds it at the first boot (user, ssh key,
+home share) through NoCloud. It is not the AgenticLinux desktop, and unlike `cloud/` it never stages
 another OS.
 
 | file (per architecture) | what |
@@ -52,6 +52,7 @@ Without a vmmbox or KVM only the static checks run.
 
 ## What is in it
 
+- The OpenShell Dashboard (`openshell-console`), for AgenticDesktop's OpenShell icon.
 - Packages: the base image's, plus cloud-init, the OpenShell CLI and gateway (no policy prover); podman,
   crun, conmon, netavark, aardvark-dns, passt, shadow-utils and sudo are in the base image and named in the
   Dockerfile so that the build fails if a release drops one.
@@ -64,7 +65,9 @@ Without a vmmbox or KVM only the static checks run.
   gateway with the VM's `openshell`, for every user. Drop-ins keep the state of both out of the shared home
   (`/var/lib/agenticdesktop/<uid>`) and stop the gateway from starting before `provision.sh` has made that
   directory; `user@.service` gets `XDG_CONFIG_HOME` there for every uid, so the user manager never reads units
-  from the host's home.
+  from the host's home. `podman.service` also reads `/usr/lib/agenticdesktop/podman-service.conf`
+  (`image_volume_mode = "ignore"`: OpenShell refuses the anonymous volume of an image's `VOLUME`);
+  the CLI does not.
 - `/usr/lib/agenticdesktop/provision.sh`: what depends on the host user (state directories, podman storage path,
   env files, subuid/subgid, linger) and starting the units with `--no-block`; the engine runs it once per start
   over ssh with `sudo -n env VMMBOX_USER=.. provision.sh`. It prints `isolation=`, `next_boot=` (always `same`:

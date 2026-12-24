@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Opening</title>
+<style>
+:root {
+  --bg: #0e1015; --card: #161920; --border: #23262f; --strong: #f4f4f5; --muted: #8b8b94; --danger: #f87171;
+  --track: rgba(255, 255, 255, .08); --glow: rgba(124, 108, 248, .20); --shadow: 0 24px 60px rgba(0, 0, 0, .45);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f4f4f4; --card: #ffffff; --border: #e4e4e7; --strong: #18181b; --muted: #71717a; --danger: #b91c1c;
+    --track: rgba(0, 0, 0, .07); --glow: rgba(124, 108, 248, .14); --shadow: 0 24px 60px rgba(24, 24, 27, .10);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; color: var(--muted); font: 400 14px/1.5 var(--font); -webkit-font-smoothing: antialiased;
+  background: radial-gradient(640px 420px at 50% 42%, var(--glow), transparent 70%) var(--bg); }
+main { width: min(100%, 440px); padding: 36px 36px 30px; text-align: center; background: var(--card); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow); animation: rise .35s ease-out; }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+#logo { width: 64px; height: 64px; }
+h1 { margin: 18px 0 0; font-size: 20px; line-height: 1.3; font-weight: 600; color: var(--strong); letter-spacing: -.01em; }
+#what { margin: 4px 0 0; min-height: 21px; }
+.bar { position: relative; height: 8px; margin: 26px 0 10px; overflow: hidden; border-radius: 99px; background: var(--track); }
+#fill { position: absolute; inset: 0 auto 0 0; width: 0; min-width: 8px; overflow: hidden; border-radius: inherit; background: linear-gradient(90deg, #7c6cf8, #2bc4d9); }
+#fill::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .38), transparent); transform: translateX(-100%); animation: sheen 1.9s ease-in-out infinite; }
+@keyframes sheen { 60%, 100% { transform: translateX(100%); } }
+.foot { display: flex; justify-content: space-between; gap: 16px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+#pct { color: var(--strong); font-weight: 500; }
+#hint { margin: 22px 0 0; padding-top: 18px; border-top: 1px solid var(--border); font-size: 12.5px; text-wrap: balance; }
+#why { margin: 20px 0 0; padding: 12px 14px; text-align: left; font-size: 13px; color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent); border-radius: 10px; overflow-wrap: anywhere; }
+button { margin-top: 18px; height: 36px; padding: 0 18px; font: 500 14px var(--font); color: #fff; background: #6a5af0; border: 0; border-radius: 9px; cursor: pointer; }
+button:hover { background: #5b4be0; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { main, #fill::after { animation: none; } }
+</style>
+</head>
+<body>
+<main>
+  <img id="logo" alt="" onerror="this.style.visibility = 'hidden'">
+  <h1 id="title"></h1>
+  <p id="what" aria-live="polite"></p>
+  <div id="progress">
+    <div class="bar" id="bar" role="progressbar" aria-labelledby="title" aria-valuemin="0" aria-valuemax="100"><div id="fill"></div></div>
+    <div class="foot"><span id="detail"></span><span id="pct">0%</span></div>
+  </div>
+  <p id="hint"></p>
+  <p id="why" hidden></p>
+  <button type="button" id="retry" hidden>Try again</button>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+// Usual seconds to start and to sign in, which cannot be measured: the bar moves by them.
+const APPS = { openclaw: ["OpenClaw", 15, 9], opencode: ["OpenCode", 4, 1], hermes: ["Hermes", 35, 1], openshell: ["OpenShell", 2, 1] };
+const app = location.pathname.split("/").pop(), [label, starting, signing] = APPS[app];
+document.title = "Opening " + label;
+document.head.append(Object.assign(document.createElement("link"), { rel: "icon", href: "/logo/" + app }));
+$("logo").src = "/logo/" + app;
+$("title").textContent = "Opening " + label;
+$("hint").textContent = app === "openshell" ? "The dashboard of the sandboxes your agents run in." : "It runs in an OpenShell sandbox of its own.";
+
+/* Each step's name, where on the bar it ends, and its usual seconds; none for the download, which is
+   measured. */
+const STEPS = {
+  "": ["Connecting to the VM", 3, 1],
+  download: ["Downloading " + label, 72],
+  unpack: ["Unpacking " + label, 80, 12],
+  sandbox: ["Preparing its sandbox", 86, 4],
+  start: ["Starting " + label, 92, starting],
+  signin: ["Signing you in", 99, signing],
+};
+let step = "", from = 0, since = performance.now(), share = 0, shown = 0, finished = false, seen = "", samples = [];
+
+function enter(name) {
+  if (name === step || !STEPS[name]) return;
+  step = name; from = shown; since = performance.now(); share = 0;
+}
+function goal() {
+  if (finished) return 100;
+  const [, end, secs] = STEPS[step], lasted = (performance.now() - since) / 1000;
+  const eased = (secs) => 1 - Math.exp(-lasted / secs * 1.6), room = Math.max(end, from) - from;
+  // A few percent for asking the registry the sizes, the rest for the bytes.
+  if (!secs) return Math.max(shown, from + 5 * eased(8), from + 5 + (room - 5) * share - (share ? 0 : 5));
+  return Math.max(shown, from + room * eased(secs));
+}
+let last = performance.now();
+function draw(now) {
+  const dt = Math.min(.1, (now - last) / 1000); last = now;
+  shown += (goal() - shown) * Math.min(1, dt * (finished ? 9 : 5));
+  $("fill").style.width = shown + "%";
+  const whole = finished ? Math.round(shown) : Math.floor(shown);
+  $("pct").textContent = whole + "%";
+  $("bar").setAttribute("aria-valuenow", whole);
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+const size = (n) => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : Math.round(n / 1e6) + " MB";
+function left(done, total) {
+  const now = performance.now();
+  samples.push([now, done]);
+  samples = samples.filter(([t]) => now - t < 10000);
+  const [t0, d0] = samples[0];
+  if (now - t0 < 4000 || done <= d0 || done < total / 20) return "";
+  const s = (total - done) / ((done - d0) / (now - t0)) / 1000;
+  return " \u00b7 " + (s >= 60 ? Math.ceil(s / 60) + " min left" : Math.max(1, Math.round(s)) + " s left");
+}
+function show(p) {
+  enter(p.step);
+  $("what").textContent = STEPS[step][0];
+  const fetching = step === "download" && p.total > 0;
+  if (fetching) share = p.done / p.total;
+  $("detail").textContent = fetching ? size(p.done) + " of " + size(p.total) + left(p.done, p.total) : "";
+  if (step === "download" || step === "unpack") {
+    $("hint").textContent = "This download happens only once. You can leave this tab in the background.";
+  }
+}
+function fail(message, again) {
+  $("title").textContent = again ? label + " did not open" : "Open " + label + " from AgenticDesktop";
+  $("what").textContent = again ? "" : message;
+  $("progress").hidden = $("hint").hidden = true;
+  $("why").hidden = !again; $("why").textContent = message;
+  $("retry").hidden = !again;
+}
+$("retry").addEventListener("click", () => location.reload());
+
+(async () => {
+  let key = null;
+  try { key = opener.appKey; } catch {}
+  try { key = key || localStorage.getItem("agenticdesktop-key"); } catch {}
+  const elsewhere = "Choose Open in the AgenticDesktop tray menu, then click the icon.";
+  if (!key) return fail(elsewhere, false);
+  show({ step: "" });
+  try {
+    for (;;) {
+      // Held until there is news: no timer for a background tab to slow down.
+      const r = await fetch("/api/open/" + app, { method: "POST", headers: { "X-AgenticDesktop-Key": key, "X-AgenticDesktop-Seen": seen } });
+      if (r.status === 403) return fail(elsewhere, false);
+      const answer = await r.json();
+      if (r.status === 202) { seen = String(answer.seen); show(answer); continue; }
+      if (!r.ok) return fail(answer.error, true);
+      finished = true;
+      $("what").textContent = "Ready"; $("detail").textContent = "";
+      setTimeout(() => location.replace(answer.url), 700);
+      return;
+    }
+  } catch { fail("AgenticDesktop is not answering. Is it still running?", true); }
+})();
+</script>
+</body>
+</html>

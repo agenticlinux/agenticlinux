@@ -100,10 +100,10 @@ pub fn run(cfg: Config) -> ! {
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::DoubleClick {
                 button: MouseButton::Left,
                 ..
-            })) => crate::actions::perform(MenuId::Open, &app.handle, app.url.as_deref()),
+            })) => crate::actions::perform(MenuId::Open, &app.handle, app.web.as_ref()),
             Event::UserEvent(UserEvent::Menu(event)) => {
                 if let Some((id, _)) = items.iter().find(|(_, item)| *item.id() == event.id) {
-                    crate::actions::perform(*id, &app.handle, app.url.as_deref());
+                    crate::actions::perform(*id, &app.handle, app.web.as_ref());
                 }
             }
             Event::UserEvent(UserEvent::State(snap)) => {

@@ -3,18 +3,20 @@
 use crate::engine::Handle;
 use crate::info;
 use crate::view::MenuId;
+use crate::webui::Webui;
 use std::process::{Command, Stdio};
 
 /// Runs the action for `id` on its own thread, so the tray never blocks.
-pub fn perform(id: MenuId, handle: &Handle, url: Option<&str>) {
-    let (handle, url) = (handle.clone(), url.map(String::from));
+pub fn perform(id: MenuId, handle: &Handle, web: Option<&Webui>) {
+    let (handle, web) = (handle.clone(), web.cloned());
     let _ = std::thread::Builder::new()
         .name("action".into())
         .spawn(move || match id {
-            MenuId::Open => match url {
-                Some(url) => match open_in_browser(&url) {
-                    Ok(()) => info!("opened {url}"),
-                    Err(e) => info!("could not open {url}: {e}"),
+            MenuId::Open => match web {
+                // The address with the code is not logged.
+                Some(web) => match open_in_browser(&web.open_url()) {
+                    Ok(()) => info!("opened {}", web.url),
+                    Err(e) => info!("could not open {}: {e}", web.url),
                 },
                 None => info!("no web UI to open"),
             },

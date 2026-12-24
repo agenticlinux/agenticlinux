@@ -409,47 +409,15 @@ done
 [ "$KPAGE" = 16k ] || nvidia-ctk runtime configure --runtime=docker
 
 # --- Agents -----------------------------------------------------------------
-# Upstream Node bundles its own SQLite; OpenClaw refuses the system SQLite the
-# distribution's Node links against (WAL corruption bug in 3.51.2).
+# OpenClaw, OpenCode and Hermes are not in the image: AgenticDesktop runs each
+# from its container image in an OpenShell sandbox, pulled at first use.
+# Node is upstream's: the distribution's links the system SQLite, which has had
+# a WAL corruption bug (3.51.2).
 NODE=$(curl https://nodejs.org/dist/index.json |
   python3 -c 'import sys,json; print(next(v["version"] for v in json.load(sys.stdin) if v["version"].startswith("v24") and v["lts"]))')
 curl "https://nodejs.org/dist/${NODE}/node-${NODE}-linux-${NODE_ARCH}.tar.xz" |
   tar xJ -C /usr --strip-components=1 --no-same-owner \
     --exclude='*/CHANGELOG.md' --exclude='*/LICENSE' --exclude='*/README.md'
-npm install -g --prefix /usr openclaw
-
-# OpenCode 2 is on neither npm (opencode-ai is 1.x) nor GitHub's "latest": take
-# the newest stable tag with the CLI and desktop RPM uploaded. The x64
-# baseline CLI runs without AVX2.
-oc_url=https://github.com/anomalyco/opencode/releases
-oc_cli=opencode-linux-${NODE_ARCH/x64/x64-baseline}.tar.gz
-oc_rpm=opencode-desktop-linux-$(uname -m).rpm
-oc_tags=$(retry release_tags "$oc_url")
-for oc in $oc_tags; do
-  for f in $oc_cli $oc_rpm; do
-    command curl -fsIL --retry 5 -o /dev/null "$oc_url/download/$oc/$f" || continue 2
-  done
-  break
-done
-# The RPM goes first: its app takes /usr/bin/opencode, the CLI's name. It also needs
-# /opt, a dangling link on Fedora, to exist.
-curl -o /tmp/opencode-desktop.rpm "$oc_url/download/$oc/$oc_rpm"
-install -d "$(readlink -f /opt)"
-# The app loads libxkbcommon-x11 on X11, which its RPM does not require
-dnf -y install /tmp/opencode-desktop.rpm libxkbcommon-x11
-rm -rf /opt/OpenCode
-oc_app=/usr/share/applications/ai.opencode.desktop.desktop
-if ! { [ -f /usr/bin/opencode ] && grep -q '^Exec=/usr/bin/opencode ' "$oc_app"; }; then
-  echo "OpenCode $oc: the desktop RPM's layout changed, update build.sh" >&2
-  exit 1
-fi
-# In the same directory, where it still finds /usr/share/opencode
-mv /usr/bin/opencode /usr/bin/opencode-desktop
-sed -i 's|^Exec=/usr/bin/opencode |Exec=/usr/bin/opencode-desktop |' \
-  "$oc_app" /usr/share/applications/opencode-desktop.desktop
-ln -sfn opencode-desktop /usr/bin/ai.opencode
-curl "$oc_url/download/$oc/$oc_cli" | tar xz -C /usr/bin --no-same-owner opencode
-/usr/bin/opencode --version
 
 curl -o /usr/bin/llmman \
   "https://github.com/llmmanorg/llmman/releases/latest/download/llmman-$(uname -m)-unknown-linux-gnu"
@@ -583,12 +551,15 @@ EOF
 
 # --- Browser ----------------------------------------------------------------
 # Google Chrome from Google's repository (signed, one per architecture; the
-# RPM's %post would write the same file). Chrome installs into /opt, which
-# OpenCode's step made room for, and moves under /usr: its launcher finds its files
+# RPM's %post would write the same file). Chrome installs into /opt, a dangling
+# link on Fedora whose target rpm needs, and moves under /usr: its launcher finds its files
 # through readlink -f, the menu entries go through
 # /usr/bin/google-chrome-stable, and only GNOME's default-apps entry names the
 # directory. The repository and the daily cron job that re-adds it are how
 # Google updates a mutable system; here updates come with the image.
+install -d "$(readlink -f /opt)"
+# Electron apps load this on X11 and their RPMs do not require it
+dnf -y install libxkbcommon-x11
 cat > /etc/yum.repos.d/google-chrome.repo <<EOF
 [google-chrome]
 name=google-chrome

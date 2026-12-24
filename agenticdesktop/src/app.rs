@@ -47,6 +47,16 @@ impl Driver for LocatingDriver {
         self.driver()?.exec(image, argv, cancel)
     }
 
+    fn exec_watched(
+        &self,
+        image: &str,
+        argv: &[&str],
+        cancel: &crate::driver::Cancel,
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<Output, Error> {
+        self.driver()?.exec_watched(image, argv, cancel, on_line)
+    }
+
     fn stop(&self, image: &str, cancel: &crate::driver::Cancel) -> Result<(), Error> {
         self.driver()?.stop(image, cancel)
     }
@@ -94,8 +104,8 @@ impl Observer for StatusFileObserver {
 
 pub struct App {
     pub handle: Handle,
-    /// Where the web UI is, when it could be served.
-    pub url: Option<String>,
+    /// The web UI, when it could be served.
+    pub web: Option<crate::webui::Webui>,
     thread: JoinHandle<bool>,
 }
 
@@ -171,10 +181,11 @@ impl App {
                 quit.quit();
             });
         }
-        let url = match crate::webui::start(handle.clone()) {
+        let web = match crate::webui::start(handle.clone()) {
             Ok(web) => {
-                info!("web UI: {}", web.url);
-                Some(web.url)
+                // For `daemon`: the log is private and the code works once.
+                info!("web UI: {}", web.open_url());
+                Some(web)
             }
             Err(e) => {
                 info!("no web UI: {e}");
@@ -191,7 +202,7 @@ impl App {
             .map_err(|e| format!("cannot start the engine: {e}"))?;
         Ok(App {
             handle,
-            url,
+            web,
             thread,
         })
     }
