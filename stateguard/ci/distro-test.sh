@@ -27,7 +27,7 @@ tag=stateguard-distro:$$
 trap 'docker rmi -f "$tag" >/dev/null 2>&1 || true' EXIT
 
 docker build --pull --progress=plain --build-arg "IMAGE=$image" -t "$tag" -f - . <<'DOCKERFILE'
-ARG IMAGE=quay.io/fedora/fedora:44
+ARG IMAGE=quay.io/fedora/fedora:45
 FROM ${IMAGE}
 COPY . /src
 WORKDIR /src

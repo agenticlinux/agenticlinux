@@ -14,12 +14,16 @@ mod sys;
 use backend::Backend;
 use config::Config;
 use state::{Assessment, OnFailure};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use sys::Res;
 
 const WATCHDOG: &str = "bootguard-watch.service";
+
+/// 128 + SIGPIPE, as a shell shows it.
+const EXIT_CLOSED_STDOUT: i32 = 141;
 
 fn run_file(name: &str) -> String {
     format!("{}/{name}", paths::run_dir())
@@ -30,7 +34,6 @@ fn run_file(name: &str) -> String {
 /// Append a line to `file` in every state directory (ours and, if there is one,
 /// the former name's, which an older image's binary reads after a rollback).
 fn record(file: &str, line: &str) {
-    use std::io::Write;
     for dir in paths::state_dirs() {
         let path = format!("{dir}/{file}");
         let r = std::fs::create_dir_all(&dir)
@@ -95,10 +98,14 @@ fn cmd_preflight() -> Res<()> {
         info!("no staged deployment; nothing to check");
         return Ok(());
     };
-    if !check_staged(Backend::detect(&st)?, &staged, &|f| println!("{}: {}", f.tag(), f.msg))?.is_empty() {
+    let print = |f: &preflight::Finding| {
+        // the verdict matters more than a reader that has gone away
+        let _ = writeln!(std::io::stdout(), "{}: {}", f.tag(), f.msg);
+    };
+    if !check_staged(Backend::detect(&st)?, &staged, &print)?.is_empty() {
         std::process::exit(1);
     }
-    println!("preflight passed for {}", staged.digest);
+    writeln!(std::io::stdout(), "preflight passed for {}", staged.digest)?;
     Ok(())
 }
 
@@ -391,12 +398,23 @@ fn backend() -> Result<Backend, String> {
 fn cmd_status() -> Res<()> {
     let st = bootc::status()?;
     let b = Backend::detect(&st)?;
+    write_status(&mut std::io::stdout(), &st, b)
+}
+
+fn write_status(out: &mut dyn Write, st: &bootc::Status, b: Backend) -> Res<()> {
     let d = |o: &Option<bootc::Deployment>| o.as_ref().map_or("-".to_string(), |d| d.digest.clone());
-    println!("booted:   {}\nstaged:   {}\nrollback: {}", d(&st.booted), d(&st.staged), d(&st.rollback));
-    println!("backend: {}", if b == Backend::Grub { "ostree + GRUB" } else { "composefs + systemd-boot" });
-    b.report()?.iter().for_each(|l| println!("{l}"));
-    println!("rejected: {:?}", rejected_digests());
+    writeln!(out, "booted:   {}\nstaged:   {}\nrollback: {}", d(&st.booted), d(&st.staged), d(&st.rollback))?;
+    writeln!(out, "backend: {}", if b == Backend::Grub { "ostree + GRUB" } else { "composefs + systemd-boot" })?;
+    for l in b.report()? {
+        writeln!(out, "{l}")?;
+    }
+    writeln!(out, "rejected: {:?}", rejected_digests())?;
     Ok(())
+}
+
+/// The reader has gone away, as with `status | head`: not an error to report.
+fn closed_stdout(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
 }
 
 /// Boot service: check boot counting works, then assess the trial either way.
@@ -453,6 +471,9 @@ fn main() {
         _ => usage(),
     };
     if let Err(e) = r {
+        if closed_stdout(e.as_ref()) {
+            std::process::exit(EXIT_CLOSED_STDOUT);
+        }
         eprintln!("bootguard: {cmd}: error: {e}");
         std::process::exit(1);
     }
@@ -485,6 +506,26 @@ mod tests {
         std::fs::write(vendor.join("file"), "").unwrap();
         assert!(scripts_in(&[&vendor], "file").is_err(), "not a directory is an error");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_closed_standard_output_ends_status_quietly() {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let _root = paths::TestRoot::new("closed-stdout");
+        let st =
+            bootc::parse_status(r#"{"status":{"booted":{"image":{"imageDigest":"sha256:a"},"ostree":{"checksum":"c","deploySerial":0}}}}"#).unwrap();
+        // its reading end closed, as after `| head`
+        let mut fds = [0; 2];
+        // SAFETY: pipe2 fills two new descriptors, which are owned from here on.
+        let (read, write) = unsafe {
+            assert_eq!(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
+        };
+        drop(read);
+        let e = write_status(&mut std::fs::File::from(write), &st, Backend::Grub).unwrap_err();
+        assert!(closed_stdout(e.as_ref()), "{e}");
+        let other: Box<dyn std::error::Error> = "cannot read grubenv".into();
+        assert!(!closed_stdout(other.as_ref()), "only a closed reader is quiet");
     }
 
     fn names(v: Vec<PathBuf>, root: &paths::TestRoot) -> Vec<String> {

@@ -1,0 +1,29 @@
+name: Upload to the latest release
+description: Upload files to the latest release, which Build publishes
+inputs:
+  files:
+    description: Paths or globs, space-separated and without spaces in them
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        FILES: ${{ inputs.files }}
+      run: |
+        # shellcheck disable=SC2206 # split and expanded on purpose
+        files=($FILES)
+        # Upload to the latest release, and again if Build published a newer one
+        # meanwhile. Patient: GitHub's outages answer 403 for half an hour. The
+        # last error is the annotation retry.yml reads.
+        latest() { gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>&1; }
+        n=12
+        for i in $(seq $n); do
+          out=$(tag=$(latest) || { echo "$tag"; exit 1; }
+            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}" 2>&1 &&
+            [ "$(latest)" = "$tag" ]) && break
+          echo "$out"
+          [ "$i" -lt "$n" ] || { echo "::error::$(tail -n1 <<<"$out")"; exit 1; }
+          sleep 60
+        done

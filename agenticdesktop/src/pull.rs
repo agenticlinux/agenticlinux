@@ -151,7 +151,7 @@ mod tests {
                 .url
                 .contains("-base-")
         );
-        assert!(locate("fedora:44", PathBuf::from("/s"), "http://h/").is_none());
+        assert!(locate("fedora:45", PathBuf::from("/s"), "http://h/").is_none());
     }
 
     #[test]

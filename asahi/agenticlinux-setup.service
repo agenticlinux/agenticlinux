@@ -1,0 +1,21 @@
+[Unit]
+Description=AgenticLinux first-boot setup
+ConditionPathExists=!/var/lib/agenticlinux/staged
+Wants=NetworkManager.service
+After=systemd-user-sessions.service NetworkManager.service
+Conflicts=getty@tty1.service
+Before=getty@tty1.service
+
+[Service]
+Type=idle
+ExecStart=/usr/libexec/agenticlinux-setup
+Restart=always
+RestartSec=10
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -9,6 +9,9 @@
 # OCI_DIR=<dir> installs from a prebuilt OCI layout there, used read-only: no
 # docker save and no prune (the image argument is then unused).
 #
+# NO_VM_KARGS=1 leaves out the VM consoles and workarounds, for real hardware.
+# MKFS_XFS=<script> is run by bootc in place of the bootc image's mkfs.xfs.
+#
 # Usage: install-disk.sh <image> <bootc-image> <target-imgref> <size> <disk.raw> [karg options...]
 set -euxo pipefail
 
@@ -54,6 +57,11 @@ done
 # are never switched: every later task on that vCPU ran on fwupd's shadow stack
 # and segfaulted, llama-server and journald included, and the test hung until
 # the host's two-hour timeout (centos-kde, Windows).
+vm_kargs=(--karg console=ttyS0 --karg console=ttyAMA0 --karg no_timer_check --karg nousershstk)
+[ -z "${NO_VM_KARGS:-}" ] || vm_kargs=()
+mkfs=()
+[ -z "${MKFS_XFS:-}" ] ||
+  mkfs=(-v "$(readlink -f "$MKFS_XFS"):/usr/local/bin/mkfs.xfs:ro")
 install_disk() {
   rm -f "$disk"
   truncate -s "$size" "$disk"
@@ -63,11 +71,11 @@ install_disk() {
   timeout -k 2m 30m docker run --rm --name "bootc-install-$$" --privileged --pid=host \
     -v /dev:/dev -v "$oci:/oci:ro" -v "$PWD/$disk:/disk.raw" \
     -v "$here/usr/lib/bootc/install:/usr/lib/bootc/install:ro" \
+    "${mkfs[@]}" \
     "$bootc" \
     bootc install to-disk --via-loopback --source-imgref oci:/oci \
     --target-imgref "$target" --generic-image --skip-fetch-check \
-    --karg console=ttyS0 --karg console=ttyAMA0 --karg no_timer_check --karg nousershstk \
-    "$@" /disk.raw || status=$?
+    "${vm_kargs[@]}" "$@" /disk.raw || status=$?
   if [ "$status" -ne 0 ]; then
     [ "$status" -ne 124 ] || echo "the install did not finish within 30 minutes"
     docker rm -f "bootc-install-$$" >/dev/null 2>&1 || true

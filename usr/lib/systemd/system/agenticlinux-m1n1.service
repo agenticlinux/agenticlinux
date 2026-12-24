@@ -1,0 +1,18 @@
+# Apple Silicon: update m1n1, U-Boot and the device trees on the ESP, but never
+# from a deployment that may still be rolled back. After= alone would not do: a
+# failing check exits 0.
+[Unit]
+Description=Update m1n1, U-Boot and the device trees on the ESP
+ConditionPathExists=/proc/device-tree/chosen/asahi,efi-system-partition
+ConditionPathExists=|!/run/bootguard/trial
+ConditionPathExists=|/run/bootguard/confirmed
+After=multi-user.target bootguard-check.service
+
+[Service]
+Type=oneshot
+# in case bootguard did not run this boot
+ExecCondition=/bin/sh -c '! grep -qs ^bg_target= /boot/grub2/grubenv'
+ExecStart=/usr/bin/update-m1n1
+
+[Install]
+WantedBy=multi-user.target

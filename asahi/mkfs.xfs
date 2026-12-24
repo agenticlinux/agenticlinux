@@ -1,0 +1,4 @@
+#!/bin/sh
+# bootc install's mkfs.xfs (build.sh). Apple's NVMe has 4096-byte sectors, where
+# an XFS with the loop device's 512-byte ones does not mount.
+exec /usr/sbin/mkfs.xfs -s size=4096 "$@"

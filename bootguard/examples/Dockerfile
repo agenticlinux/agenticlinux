@@ -1,6 +1,6 @@
 # Adopting bootguard: from the bootguard directory, docker build -f examples/Dockerfile .
 # BASE must be a bootc image with dnf and a Rust new enough for Cargo.toml.
-ARG BASE=quay.io/fedora/fedora-bootc:44
+ARG BASE=quay.io/fedora/fedora-bootc:45
 
 # Build on the base itself so that the binary links against the libc it runs on.
 FROM ${BASE} AS build
