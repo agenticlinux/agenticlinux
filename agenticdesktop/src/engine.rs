@@ -1,6 +1,7 @@
 //! Lifecycle engine: boot or adopt the VM, provision the guest, forward podman and OpenShell, watch, power off on Quit.
 //! Runs on one thread and sees the world only through `Driver` and `Tools`, so tests use a fake vmmbox.
 
+use crate::apps::WebApp;
 use crate::config::Config;
 use crate::driver::{self, Cancel, Driver, Output};
 use crate::forward::{Forwarder, LinkState, Timing as FwdTiming};
@@ -79,6 +80,7 @@ impl From<Command> for Interrupt {
 struct Forwarders {
     podman: Option<Forwarder>,
     openshell: Forwarder,
+    web: Vec<Forwarder>,
 }
 
 struct Inner {
@@ -188,6 +190,32 @@ impl Handle {
 
     pub fn is_done(&self) -> bool {
         self.0.done.load(Ordering::SeqCst)
+    }
+
+    /// Runs `app`'s script and returns its output. Blocks until the UI listens, the first time for
+    /// minutes; `on_line` gets its progress (see `opening`).
+    pub fn start_web_app(
+        &self,
+        app: WebApp,
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<String, String> {
+        let snap = self.snapshot();
+        if snap.state != State::Ready {
+            return Err("the VM is not ready".into());
+        }
+        // `vmmbox run` must name the image the VM was made from.
+        let image = self.0.cfg.for_vm(snap.vm.as_ref()).image;
+        let script = app.open_script();
+        let out = self
+            .0
+            .driver
+            .exec_watched(&image, &["bash", "-c", &script], &self.0.cancel, on_line)
+            .map_err(|e| e.to_string())?;
+        if out.ok() {
+            Ok(out.stdout)
+        } else {
+            Err(out.reason())
+        }
     }
 }
 
@@ -927,6 +955,9 @@ impl Engine {
             if let Some(p) = &f.podman {
                 p.set_target(target.clone());
             }
+            for web in &f.web {
+                web.set_target(target.clone());
+            }
             f.openshell.set_target(target.filter(|_| gateway));
         }
     }
@@ -981,14 +1012,36 @@ impl Engine {
                 }
             },
             timing(),
-            log,
+            log.clone(),
             move |state| {
                 if let Some(inner) = weak.upgrade() {
                     inner.link_changed(|s| s.openshell.forward_up = state == LinkState::Up);
                 }
             },
         );
-        *guard = Some(Forwarders { podman, openshell });
+        let web = WebApp::ALL
+            .into_iter()
+            .zip(cfg.web_upstreams.clone())
+            .filter(|(app, _)| app.forwarded())
+            .map(|(app, local)| {
+                Forwarder::spawn(
+                    app.id(),
+                    ssh.to_path_buf(),
+                    move |_| Forward {
+                        local: local.clone(),
+                        remote: Endpoint::Tcp("127.0.0.1".into(), app.port()),
+                    },
+                    timing(),
+                    log.clone(),
+                    |_| {},
+                )
+            })
+            .collect();
+        *guard = Some(Forwarders {
+            podman,
+            openshell,
+            web,
+        });
     }
 
     fn integrate(&self, vm: &VmInfo) -> Step<()> {
@@ -1321,6 +1374,7 @@ impl Engine {
                 p.stop();
             }
             f.openshell.stop();
+            f.web.iter_mut().for_each(Forwarder::stop);
         }
         let mut off = true;
         let mut why = String::new();
@@ -2937,6 +2991,11 @@ mod tests {
         assert_eq!(t.kind, "legacy");
         assert_eq!(t.provisioned_ms, None);
         assert!(t.ready_ms.unwrap() >= t.podman_answers_ms.unwrap());
+        let _ = r.handle.start_web_app(WebApp::OpenCode, &mut |_| {});
+        assert_eq!(
+            fake.calls().last().map(String::as_str),
+            Some("exec agenticlinux:base bash")
+        );
         r.quit();
         // The VM was asked for by the image it was made from.
         assert!(

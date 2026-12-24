@@ -10,6 +10,9 @@ RUN --mount=type=bind,from=repo,source=dnf-install.sh,target=/dnf-install.sh /dn
 COPY fetch-openshell.sh /
 RUN /fetch-openshell.sh /rpms
 
+# The Dashboard, as in the main Dockerfile
+FROM quay.io/ai-openshell/console:0.1.6@sha256:192db97497b80e2ed4122a4cb138bc957332b47db783c62d04121776030ee8d6 AS openshell-console
+
 FROM ${BOOTC} AS build
 # podman and what it needs are in the base image already; named so that the build
 # fails when a release drops one
@@ -24,6 +27,9 @@ RUN dnf remove -y '*-firmware' linux-firmware-whence 'qemu-user-static*' microco
       sssd-ad sssd-ipa sssd-krb5 sssd-ldap sssd-nfs-idmap sssd-common sssd-common-pac sssd-krb5-common \
       'samba-*' libsmbclient
 COPY rootfs/ /
+COPY --from=openshell-console /usr/local/bin/console /usr/bin/openshell-console
+COPY --from=openshell-console /srv/static /usr/share/openshell-console
+ADD --chmod=644 https://raw.githubusercontent.com/ai-openshell/console/v0.1.6/LICENSE /usr/share/licenses/openshell-console/LICENSE
 COPY --chmod=0755 --from=guest provision.sh /usr/lib/agenticdesktop/provision.sh
 # vmmbox's mount point for a macOS home; see the main Dockerfile
 COPY --from=repo usr/lib/tmpfiles.d/agenticlinux-users.conf /usr/lib/tmpfiles.d/

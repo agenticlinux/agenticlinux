@@ -1,8 +1,10 @@
 //! Settings from the environment, and the timings the lifecycle runs on.
 
+use crate::apps::WebApp;
 use crate::files::StateFiles;
 use crate::model::VmInfo;
 use crate::poweroff::StopTiming;
+use crate::ssh::Endpoint;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -74,6 +76,20 @@ impl Default for Timing {
     }
 }
 
+/// A socket in the private state directory, which only this user reaches. Windows' ssh cannot listen
+/// on one and gets a loopback port.
+fn web_upstream(state: &std::path::Path, app: WebApp) -> Endpoint {
+    if cfg!(windows) {
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .and_then(|l| l.local_addr())
+            .map_or(0, |a| a.port());
+        Endpoint::Tcp("127.0.0.1".into(), port)
+    } else {
+        let sock = state.join(format!("{}.sock", app.id()));
+        Endpoint::Unix(sock.to_string_lossy().into_owned())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     /// What `vmmbox run` takes: `agenticlinux` or `agenticlinux:kde`.
@@ -82,6 +98,8 @@ pub struct Config {
     pub explicit: bool,
     /// The port the gateway is forwarded to on the host.
     pub openshell_port: u16,
+    /// Where each web UI is forwarded to, behind its gate, in `WebApp::ALL` order.
+    pub web_upstreams: [Endpoint; 4],
     pub files: StateFiles,
     /// Where the forwarded podman socket goes; `None` is the platform's place.
     pub socket: Option<PathBuf>,
@@ -104,11 +122,14 @@ impl Config {
         if let Some(budget) = crate::poweroff::test_budget() {
             timing.stop = StopTiming::scaled(budget);
         }
+        let files = StateFiles::current();
+        let web_upstreams = WebApp::ALL.map(|app| web_upstream(files.dir(), app));
         Self {
             image,
             explicit,
             openshell_port,
-            files: StateFiles::current(),
+            web_upstreams,
+            files,
             socket: None,
             timing,
         }
@@ -164,6 +185,7 @@ impl Config {
             image: "agenticlinux".into(),
             explicit: true,
             openshell_port: HOST_GATEWAY_PORT,
+            web_upstreams: WebApp::ALL.map(|app| web_upstream(dir, app)),
             files: StateFiles::new(dir.to_path_buf(), "test"),
             socket: Some(dir.join("podman.sock")),
             timing: Timing {

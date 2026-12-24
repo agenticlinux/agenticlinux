@@ -70,6 +70,16 @@ h1 { margin: 0; font-size: 20px; line-height: 1.3; color: var(--strong); font-we
 .integration .state { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted); }
 .integration > * { min-width: 0; }
 .integration p { margin: 0; color: var(--muted); }
+
+/* web UIs */
+.apps { padding: 14px 16px 16px; display: grid; gap: 12px; }
+.apps h2 { margin: 0; font-size: 14px; color: var(--strong); font-weight: 600; }
+.apps .icons { display: flex; flex-wrap: wrap; gap: 12px; }
+.apps button { display: grid; justify-items: center; gap: 8px; width: 96px; padding: 12px 4px 10px; font: inherit; font-size: 12px; color: var(--strong); background: none; border: 1px solid var(--border-strong); border-radius: var(--radius); cursor: pointer; }
+.apps button:hover:not(:disabled) { background: var(--track); }
+.apps button:disabled { opacity: .45; cursor: default; }
+.apps img { width: 36px; height: 36px; }
+.apps p { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 footer { color: var(--muted); font-size: 12px; text-align: center; }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } .bar.wait > i { width: 100%; opacity: .5; } }
@@ -98,6 +108,12 @@ footer { color: var(--muted); font-size: 12px; text-align: center; }
       <div class="foot"><span id="p-bytes"></span><span id="p-rate"></span></div>
     </div>
     <div id="steps"></div>
+  </section>
+
+  <section class="card apps">
+    <h2>Web UIs</h2>
+    <div class="icons"></div>
+    <p id="apps-note" aria-live="polite"></p>
   </section>
 
   <div class="grid">
@@ -163,6 +179,47 @@ function activeStep(s) {
 }
 
 let lastStep = 0;
+
+/* Opening a web UI signs the browser in, which takes the key: the tray's Open puts a single-use code
+   for it in the address. */
+const APPS = Object.entries({ openclaw: "OpenClaw", opencode: "OpenCode", hermes: "Hermes", openshell: "OpenShell" }).map(([app, label]) => {
+  const b = Object.assign(document.createElement("button"), { type: "button", title: "Open the " + label + " web UI", disabled: true });
+  b.dataset.app = app;
+  const img = Object.assign(document.createElement("img"), { src: "/logo/" + app, alt: "", onerror: () => { img.style.visibility = "hidden"; } });
+  b.append(img, label);
+  document.querySelector(".apps .icons").append(b);
+  return b;
+});
+let ready = false;
+
+function stored(value) {
+  try {
+    if (value !== undefined) localStorage.setItem("agenticdesktop-key", value);
+    return localStorage.getItem("agenticdesktop-key");
+  } catch { return value || null; }
+}
+var appKey = stored(); // var: the opening page reads it, for a browser with no localStorage
+
+async function signIn() {
+  const code = new URLSearchParams(location.hash.slice(1)).get("c");
+  if (!code) return;
+  history.replaceState(null, "", location.pathname);
+  try {
+    const r = await fetch("/api/session", { method: "POST", headers: { "X-AgenticDesktop-Code": code } });
+    if (r.ok) { appKey = (await r.json()).key; stored(appKey); }
+  } catch {}
+  showApps();
+}
+
+function showApps() {
+  for (const b of APPS) b.disabled = !ready || !appKey;
+  $("apps-note").textContent = !appKey ? "Choose Open in the AgenticDesktop tray menu to use these."
+    : ready ? "Click an icon to open it." : "Available when AgenticLinux is ready.";
+}
+
+for (const b of APPS) b.addEventListener("click", () => window.open("/open/" + b.dataset.app, "_blank"));
+window.addEventListener("hashchange", signIn);
+window.addEventListener("storage", () => { appKey = stored(); showApps(); });
 
 function render(s) {
   const active = activeStep(s);
@@ -251,6 +308,8 @@ function render(s) {
     p.textContent = ready ? "Run " + k + " in a terminal." : "";
     p.hidden = !ready;
   }
+  ready = s.state === "ready";
+  showApps();
   if (s.version) $("footer").textContent = "AgenticDesktop " + s.version + " \u00b7 served on this computer only";
 }
 
@@ -265,9 +324,13 @@ async function poll() {
     $("lead").textContent = "Open it again to see its status here.";
     $("lead").hidden = false;
     $("setup").hidden = $("error").hidden = true;
+    ready = false;
+    showApps();
   }
   setTimeout(poll, 1000);
 }
+showApps();
+signIn();
 poll();
 </script>
 </body>

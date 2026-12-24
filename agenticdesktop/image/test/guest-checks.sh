@@ -69,6 +69,10 @@ export XDG_RUNTIME_DIR
 check "the user's podman.socket is active" wait_for 60 systemctl --user is-active podman.socket
 check "the gateway user unit is active" wait_for 90 systemctl --user is-active openshell-gateway.service
 check "the gateway listens" wait_for 30 bash -c 'exec 3<>/dev/tcp/127.0.0.1/17670'
+override=/usr/lib/agenticdesktop/podman-service.conf
+service_env=$(systemctl --user show -p Environment --value podman.service)
+check "podman.service makes no image volumes" grep -qF "CONTAINERS_CONF_OVERRIDE=$override" <<< "$service_env"
+check "the file it names is there" test -r "$override"
 check "openshell --version" openshell --version
 
 # Pull progress is output too; anything else is a warning.

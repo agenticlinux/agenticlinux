@@ -26,6 +26,7 @@ jobs:
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
           # one pattern per line (grep -E)
           TRANSIENT: |-
             lost communication with the server
@@ -53,7 +54,7 @@ jobs:
               exit 0
             fi
           done <<<"$jobs"
-          # The concurrency group would cancel a newer run of the branch for this re-run
-          latest=$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" --limit 1 --json databaseId --jq '.[0].databaseId')
+          # The concurrency group would cancel a newer run for this re-run; pull_request runs have their own
+          latest=$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" --json databaseId,event --jq '[.[] | select((.event == "pull_request") == (env.EVENT == "pull_request"))][0].databaseId')
           [ "$latest" = "$RUN" ] || { echo "superseded by run $latest"; exit 0; }
           gh run rerun "$RUN" --failed

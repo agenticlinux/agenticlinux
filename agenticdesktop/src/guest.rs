@@ -3,6 +3,7 @@
 //! host user's home, so provisioning ([`provision_script`], or [`isolate_script`] on the old
 //! image) keeps the guest's podman and gateway files in `/var/lib/agenticdesktop/<uid>`.
 
+use crate::apps::WebApp;
 use crate::config::GATEWAY_PORT;
 use crate::model::Progress;
 use std::collections::{HashMap, HashSet};
@@ -248,12 +249,18 @@ sudo -n systemctl start --no-block agenticlinux-stage.service
     )
 }
 
+/// The desktop image's copy, with LF even from a Windows checkout.
+fn podman_service_conf() -> String {
+    include_str!("../image/rootfs/usr/lib/agenticdesktop/podman-service.conf").replace("\r\n", "\n")
+}
+
 /// Keeps the guest's podman, gateway and user manager out of the shared home, with
 /// sudo and only under /etc and /var/lib. Idempotent. Prints `isolation=changed`
 /// when a running unit needs a restart for it, `next_boot=changed` for what only
 /// a new guest boot applies (the user manager's `XDG_CONFIG_HOME`, so it finds no
 /// units in the shared home, and the stop timeouts).
 pub fn isolate_script() -> String {
+    let podman_conf = podman_service_conf();
     format!(
         r#"{ISOLATE_MARK}
 set -eu
@@ -298,10 +305,14 @@ XDG_STATE_HOME=$root/state
 XDG_DATA_HOME=$root/data
 OPENSHELL_LOCAL_TLS_DIR=$root/state/openshell/tls
 EOF
+put /etc/agenticdesktop/podman-service.conf <<'EOF'
+{podman_conf}EOF
 put /etc/systemd/user/podman.service.d/50-agenticdesktop.conf <<'EOF'
 # Written by agenticdesktop: podman's config and data stay out of the shared home.
 [Service]
 EnvironmentFile=-{STATE_ROOT}/%U/podman.env
+# No anonymous volumes for image VOLUMEs, which OpenShell refuses; the CLI is not affected.
+Environment=CONTAINERS_CONF_OVERRIDE=/etc/agenticdesktop/podman-service.conf
 EOF
 put /etc/systemd/user/openshell-gateway.service.d/50-agenticdesktop.conf <<'EOF'
 # Written by agenticdesktop: the gateway keeps its files in {STATE_ROOT}/<uid>,
@@ -375,10 +386,12 @@ pub fn parse_next_boot(stdout: &str) -> bool {
 /// Runs beside the poweroff request: stops the app's user units and syncs, within
 /// 5 s, never an error. Only for a VM that is up (`vmmbox run` would start one).
 pub fn prepare_stop_script() -> String {
+    // Stopping a web UI that was never started is harmless.
+    let web = WebApp::ALL.map(WebApp::unit).join(" ");
     format!(
         r#"{PREPARE_STOP_MARK}
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
-timeout -k 1 5 sh -c 'systemctl --user stop openshell-gateway.service podman.socket podman.service >/dev/null 2>&1; sync' || true
+timeout -k 1 5 sh -c 'systemctl --user stop openshell-gateway.service podman.socket podman.service {web} >/dev/null 2>&1; sync' || true
 exit 0
 "#
     )
@@ -874,6 +887,13 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
             "EnvironmentFile=\nEnvironmentFile=-/var/lib/agenticdesktop/%U/openshell.env"
         ));
         assert!(s.contains("EnvironmentFile=-/var/lib/agenticdesktop/%U/podman.env"));
+        // The file is there before the drop-in names it, and the CLI never reads it.
+        let file = s.find("put /etc/agenticdesktop/podman-service.conf <<'EOF'");
+        let named = s
+            .find("Environment=CONTAINERS_CONF_OVERRIDE=/etc/agenticdesktop/podman-service.conf\n");
+        assert!(file.is_some() && file < named, "{s}");
+        assert!(s.contains("[engine]\nimage_volume_mode = \"ignore\"\nEOF"));
+        assert!(!s.contains("containers.conf.d"));
         for var in [
             "XDG_CONFIG_HOME=$root/config",
             "XDG_STATE_HOME=$root/state",
@@ -1150,9 +1170,19 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
             assert!(unit.contains("\nReadWritePaths=/"), "{unit}");
             assert!(unit.contains("EnvironmentFile=-"), "{unit}");
             assert!(unit.contains("/%U/openshell.env"), "{unit}");
+            let unit = sb.read("etc/systemd/user/podman.service.d/50-agenticdesktop.conf");
+            assert!(unit.contains("/%U/podman.env"), "{unit}");
+            let conf = sb.dir.join("etc/agenticdesktop/podman-service.conf");
             assert!(
-                sb.read("etc/systemd/user/podman.service.d/50-agenticdesktop.conf")
-                    .contains("/%U/podman.env")
+                unit.contains(&format!(
+                    "\nEnvironment=CONTAINERS_CONF_OVERRIDE={}\n",
+                    conf.display()
+                )),
+                "{unit}"
+            );
+            assert_eq!(
+                sb.read("etc/agenticdesktop/podman-service.conf"),
+                podman_service_conf()
             );
             #[cfg(unix)]
             {
@@ -1282,6 +1312,18 @@ bootc={"status":{"staged":{"image":{"image":{"image":"docker.io/x/agenticlinux:k
                     .unwrap()
                     .contains("/data\n")
             );
+            // A VM provisioned by an earlier version has the drop-in without the override.
+            let conf = sb.dir.join("etc/agenticdesktop/podman-service.conf");
+            std::fs::remove_file(&conf).unwrap();
+            std::fs::write(
+                sb.dir
+                    .join("etc/systemd/user/podman.service.d/50-agenticdesktop.conf"),
+                "[Service]\nEnvironmentFile=-/x/%U/podman.env\n",
+            )
+            .unwrap();
+            let upgraded = sb.run(&isolate_script(), &[]);
+            assert!(parse_isolation(&out(&upgraded)), "{}", out(&upgraded));
+            assert!(conf.is_file());
             std::fs::remove_dir_all(&sb.dir).unwrap();
         }
 

@@ -109,6 +109,17 @@ pub trait Driver: Send + Sync {
     ) -> Result<(), Error>;
     /// `vmmbox run <image> <argv...>`, captured.
     fn exec(&self, image: &str, argv: &[&str], cancel: &Cancel) -> Result<Output, Error>;
+    /// `exec` that also hands `on_line` each stderr line as it comes.
+    fn exec_watched(
+        &self,
+        image: &str,
+        argv: &[&str],
+        cancel: &Cancel,
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<Output, Error> {
+        let _ = on_line;
+        self.exec(image, argv, cancel)
+    }
     /// `vmmbox stop <image>`: a graceful guest poweroff. Killed with `Err(Error::Cancelled)`
     /// when `cancel` is set, so pass a `Cancel::until`, not the engine's. A missing or stopped VM is not an error.
     fn stop(&self, image: &str, cancel: &Cancel) -> Result<(), Error>;
@@ -391,9 +402,19 @@ impl Driver for CliDriver {
     }
 
     fn exec(&self, image: &str, argv: &[&str], cancel: &Cancel) -> Result<Output, Error> {
+        self.exec_watched(image, argv, cancel, &mut |_| {})
+    }
+
+    fn exec_watched(
+        &self,
+        image: &str,
+        argv: &[&str],
+        cancel: &Cancel,
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<Output, Error> {
         let mut args = vec!["run", image];
         args.extend_from_slice(argv);
-        self.capture(&args, cancel, None, &mut |_| {})
+        self.capture(&args, cancel, None, on_line)
     }
 
     fn stop(&self, image: &str, cancel: &Cancel) -> Result<(), Error> {

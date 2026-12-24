@@ -38,7 +38,7 @@ impl Observer for Forward {
 
 struct Tray {
     handle: Handle,
-    url: Option<String>,
+    web: Option<crate::webui::Webui>,
     events: Sender<Event>,
     snap: Snapshot,
 }
@@ -80,7 +80,7 @@ impl ksni::Tray for Tray {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        crate::actions::perform(MenuId::Open, &self.handle, self.url.as_deref());
+        crate::actions::perform(MenuId::Open, &self.handle, self.web.as_ref());
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -125,7 +125,7 @@ pub fn run(cfg: Config) {
     };
     let tray = Tray {
         handle: app.handle.clone(),
-        url: app.url.clone(),
+        web: app.web.clone(),
         events: events.clone(),
         snap: app.handle.snapshot(),
     };
@@ -144,7 +144,7 @@ pub fn run(cfg: Config) {
                     let _ = h.update(|t| t.snap = *snap);
                 }
             }
-            Event::Menu(id) => crate::actions::perform(id, &app.handle, app.url.as_deref()),
+            Event::Menu(id) => crate::actions::perform(id, &app.handle, app.web.as_ref()),
             Event::Done => break,
         }
     }

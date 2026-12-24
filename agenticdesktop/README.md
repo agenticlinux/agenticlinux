@@ -9,6 +9,8 @@ and connects the host to what is inside:
 
 - the host's `podman` talks to the VM's rootless podman;
 - the host's `openshell` talks to the OpenShell gateway in the VM;
+- the web UIs of OpenClaw, OpenCode, Hermes and OpenShell open in the host's browser with a click,
+  the agents each in an OpenShell sandbox;
 - `agenticdesktop shell`, `podman` and `openshell` run the VM's own tools;
 - with the launchers (below), a plain `podman` or `openshell` in any terminal
   works against the VM while the app runs.
@@ -80,10 +82,12 @@ browser: the state (Pulling image, Starting, Configuring, Ready,
 Shutting down, or Error with a reason; Staging the full OS only for the old image), a progress bar for the image download
 (and the old image's OS staging), and whether Podman and OpenShell are ready: nothing to copy, `podman` and
 `openshell` in a terminal just work (see the launchers below). `status` and the log say more.
+It also has an icon each for the [agents' web UIs](#agents-web-uis).
 
 The web UI is served on `127.0.0.1:17672` (any free port when that is taken; the log says
-which), to this host only, and refuses requests whose `Host` is not its own. The page polls
-`/api/status` once a second. The bar of the image download follows the file vmmbox is
+which), to this host only, and refuses requests whose `Host` is not its own. Opening an agent's UI
+also takes a key, which the page gets for the single-use code in the address Open gives the browser.
+The page polls `/api/status` once a second. The bar of the image download follows the file vmmbox is
 writing, which vmmbox itself reports only on a terminal. The OS staging inside the VM is the share
 of the image's layers (by compressed size, from `skopeo inspect`) that are in the guest's ostree
 repository, looked at every few seconds; once all are there the page says it is installing,
@@ -93,6 +97,49 @@ which has no total and shows no percentage. (The staging is for the old `agentic
 - `restart` waits for the restart it asked for, counted by the `restarts` counter in the status file, not for an older Ready.
 - `stop` prints `stopped` only when vmmbox says the VM is off.
 - Only one instance runs (a lock in the state directory). Failures go to the log and the status, never a dialog. An error retries after 30 s, doubling to 5 minutes. `agenticdesktop restart` retries at once.
+
+### Agents' web UIs
+
+The icons under **Web UIs** open OpenClaw's Control UI, OpenCode's web app, Hermes' Webapp and the
+[OpenShell Dashboard](https://github.com/ai-openshell/console) in a new tab, signed in; the tab
+shows the progress. They need the VM Ready and a page opened from the tray's **Open** (for `daemon`,
+from the `web UI:` link in the log, which works once). The page loads their logos from the projects'
+repositories on GitHub.
+
+OpenClaw, OpenCode and Hermes are not installed in the VM. The first click on one pulls its
+project's container image and runs it in an OpenShell sandbox (`agd-openclaw`, `agd-opencode`,
+`agd-hermes`). That takes a few minutes: the downloads are 140 MB (OpenCode), 700 MB (OpenClaw) and
+1.4 GB (Hermes). The bar follows the image's bytes, then moves by the time the later steps usually
+take. Later clicks, also after a restart, use the same sandbox.
+
+| Icon | Port, here and in the VM | Image | Signed in by |
+|------|--------------------------|-------|--------------|
+| OpenClaw | 17680 | `ghcr.io/openclaw/openclaw` | a one-time pairing link (`openclaw dashboard`) |
+| OpenCode | 17673 | `ghcr.io/anomalyco/opencode` (2.6.7) | a one-time pairing link (`POST /api/pair`) |
+| Hermes | 17675 | `docker.io/nousresearch/hermes-agent` | a one-time launch link |
+| OpenShell | 17674 | in the VM's image | a cookie the app's own gate checks |
+
+- **What an agent can reach.** A sandbox has none of your files. It connects only to model providers
+  (Anthropic, OpenAI and ChatGPT, OpenRouter, Google, xAI, Mistral, Groq, DeepSeek) and, for
+  OpenCode and Hermes, to OpenCode's and Nous's own services. `agenticdesktop openshell policy`
+  allows more (see OpenShell's documentation); `agenticdesktop openshell sandbox upload` and
+  `download` copy files in and out.
+- **Models and credentials** are set up in each UI, and stay in its sandbox.
+- **Versions.** `src/apps.rs` pins the images by digest. A sandbox keeps the image it was made from.
+  To move to a newer pin, delete it (`agenticdesktop openshell sandbox delete agd-opencode`), which
+  also deletes its sessions and credentials.
+- **The Dashboard** runs with its login off and reaches the gateway with the CLI's client
+  certificate, so it can do whatever `openshell` in the VM can. In the VM it listens on loopback
+  only. The app serves its port here itself, lets in only the browser it handed the key to, and
+  refuses requests from other origins' pages (except a plain visit). It presses **Continue as
+  developer**, all there is to signing in without a login, for you. The browser's cookie for it is
+  not tied to a port: a server another user runs on a loopback port would receive it if you visited
+  that server.
+- **Windows** does not have the Dashboard yet: its ssh forwards only to a TCP port, which any local
+  user could reach past the gate. The agents' UIs have logins of their own and are forwarded.
+- **An older VM image** has no Dashboard, and the app says so. With the old `agenticlinux:base`
+  image, run `sudo bootc upgrade --apply` in the VM. A desktop VM has to be made again (`vmmbox rm
+  agenticlinux`, which deletes its disk and the sandboxes on it).
 
 ### State directory
 
@@ -183,6 +230,7 @@ the host's home. The app keeps its data out of it, with files written by sudo un
 
 - podman's storage (graphroot, set by `/etc/containers/storage.rootless.conf.d/<uid>/50-agenticdesktop.conf`);
 - the XDG directories of podman and the gateway: drop-ins in `/etc/systemd/user` for `podman.service` and `openshell-gateway.service` read `.env` files there. The gateway unit is `ProtectSystem=strict`, so its drop-in makes the directory writable and repeats `ExecStartPre`;
+- for `podman.service` only, `CONTAINERS_CONF_OVERRIDE` names a `podman-service.conf` with `image_volume_mode = "ignore"` (in `/usr/lib/agenticdesktop` of the desktop image, `/etc/agenticdesktop` on the old one): containers made through the API get no anonymous volume for an image's `VOLUME`, which OpenShell refuses. podman in the VM's terminal behaves as usual;
 - `agenticdesktop podman` and `openshell` load the same `.env` files. They set `XDG_CONFIG_HOME` and `XDG_DATA_HOME`, so a containers `storage.conf` in the shared home is not read by them or by the units. They refuse to run in a VM that is not set up yet (run `agenticdesktop start`);
 - `agenticdesktop shell` is a plain shell, so a `storage.conf` or openshell config in the shared home still applies there.
 - A command run over ssh has no login session, and rootless podman then warns that there is no systemd user session. The image configures podman's `cgroupfs` manager and file event log for that. The app also sets `XDG_RUNTIME_DIR=/run/user/<uid>` (and `DBUS_SESSION_BUS_ADDRESS` when `/run/user/<uid>/bus` exists) in `agenticdesktop podman`, `openshell` and `shell` when the login brought none.
@@ -260,7 +308,8 @@ the status text. The tray is a thin front-end: `src/sni.rs` (Linux, through ksni
 `src/tray.rs` (macOS and Windows). Two executables use the library: `src/main.rs`
 (`agenticdesktop`) and `src/tray_main.rs` (`agenticdesktop-tray`). `src/launcher.rs`
 and `src/launchers.rs` are launcher mode and the `launchers` command, `src/control.rs`
-is the request files, and `src/files.rs` is the state directory.
+is the request files, and `src/files.rs` is the state directory. `src/apps.rs` is what starts each
+agent's web UI in the VM, and `src/gate.rs` the loopback ports they are served on.
 
 ## Troubleshooting
 
@@ -281,6 +330,8 @@ The desktop image path was run on Linux x86_64 with KVM only. Not run: macOS (HV
 (WHPX), aarch64, the tray front-ends and the packages (Windows has no unix sockets in std, so
 there podman is asked through the guest and only the gateway through the forwarded port). The
 old `agenticlinux:base` path is unchanged and covered by the tests with the fake vmmbox only.
+The four web UIs were run in a real VM of the desktop image, with the Podman driver, on Linux
+x86_64. Not run: a chat with a model in OpenClaw or Hermes.
 
 ## Building and testing
 
