@@ -22,19 +22,20 @@ case "$distro" in
     # generic-logos: unbranded versions of the installer's sidebar and top bar
     # backgrounds, see below (--allowerasing: it conflicts with fedora-logos,
     # should the container image ever ship that)
-    dnf -y install --allowerasing lorax cpio generic-logos
+    "$(dirname "$0")/../dnf-install.sh" --allowerasing lorax cpio generic-logos
     url="https://dl.fedoraproject.org/pub/fedora/linux/releases/${release}/Everything/${arch}/iso/"
-    netinst=$(curl -fsSL "$url" | grep -o "Fedora-Everything-netinst-${arch}-[^\"<]*\.iso" | sort -u | tail -1)
+    netinst=$(curl -fsSL --retry 12 --retry-delay 20 --retry-all-errors "$url" |
+      grep -o "Fedora-Everything-netinst-${arch}-[^\"<]*\.iso" | sort -u | tail -1)
     url="${url}${netinst}"
     upstream="Fedora ${release}" system="a Fedora system"
     ;;
   centos)
-    dnf -y install lorax cpio
+    "$(dirname "$0")/../dnf-install.sh" lorax cpio
     url="https://mirror.stream.centos.org/${release}-stream/BaseOS/${arch}/os/images/boot.iso"
     upstream="CentOS Stream ${release}" system="a CentOS Stream system"
     ;;
 esac
-curl -fsSL --retry 5 --retry-all-errors -o netinst.iso "$url"
+curl -fsSL --retry 12 --retry-delay 20 --retry-all-errors -o netinst.iso "$url"
 
 cat > agenticlinux.ks <<KS
 # Installs the bootc image; disk, user and locale are chosen in the installer.
@@ -83,7 +84,7 @@ STAMP
 # 3. The installer's artwork: the logo in the sidebar, and on Fedora the
 #    sidebar and top bar backgrounds, which carry Fedora's mark in the
 #    upstream ISO (CentOS's are plain).
-curl -fsSL --retry 5 --retry-all-errors -o updates/usr/share/anaconda/pixmaps/sidebar-logo.png \
+curl -fsSL --retry 12 --retry-delay 20 --retry-all-errors -o updates/usr/share/anaconda/pixmaps/sidebar-logo.png \
   "${repo_url}/releases/download/assets/agenticlinux-logo-64.png"
 if [ "$distro" = fedora ]; then
   cp /usr/share/anaconda/pixmaps/sidebar-bg.png /usr/share/anaconda/pixmaps/topbar-bg.png \

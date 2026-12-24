@@ -77,7 +77,8 @@ RUN for i in $(seq 12); do rm -rf /src; \
 
 # OpenShell's dashboard (Apache-2.0), the web UI AgenticDesktop's OpenShell icon
 # opens. A dashboard 0.1.x is for gateways 0.1.x (OpenShell itself is the newest
-# release, see build.sh).
+# release, see build.sh). Its licence is a copy in usr/share/licenses: update it
+# with the tag.
 FROM quay.io/ai-openshell/console:0.1.6@sha256:192db97497b80e2ed4122a4cb138bc957332b47db783c62d04121776030ee8d6 AS openshell-console
 
 FROM ${BASE} AS image
@@ -94,7 +95,8 @@ COPY --from=stateguard /out/ /
 COPY --from=nvkectl /src/cli/bin/nvkectl /usr/bin/nvkectl
 COPY --from=openshell-console /usr/local/bin/console /usr/bin/openshell-console
 COPY --from=openshell-console /srv/static /usr/share/openshell-console
-ADD --chmod=644 https://raw.githubusercontent.com/ai-openshell/console/v0.1.6/LICENSE /usr/share/licenses/openshell-console/LICENSE
+# COPY usr has it already; named so that the build fails without it
+COPY --chmod=644 usr/share/licenses/openshell-console/LICENSE /usr/share/licenses/openshell-console/LICENSE
 # vmmbox's mount point for a macOS home; the root is read-only, so it is a
 # symlink into /var, as /home is
 RUN ln -s var/Users /Users
