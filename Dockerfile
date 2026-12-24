@@ -4,9 +4,9 @@
 #
 # BASE is the upstream bootc image a variant is built from and VARIANT the
 # variant's name (the public tag). The pairs, also in the workflow's table:
-#   fedora45-X fedora44-X, X one of kde gnome sway cosmic xfce budgie base
+#   fedora45-X, X one of kde gnome sway cosmic xfce budgie base
 #     quay.io/fedora-ostree-desktops/{kinoite,silverblue,sway-atomic,
-#     cosmic-atomic,xfce-atomic,budgie-atomic,base-atomic}:<45 or 44>
+#     cosmic-atomic,xfce-atomic,budgie-atomic,base-atomic}:45
 #     (the plain name, kde, is a tag of fedora45-kde, and builds locally
 #     against whatever release BASE is)
 #   centos-kde centos-gnome centos-base
@@ -85,7 +85,7 @@ ARG VARIANT=base
 ARG REPO_URL=https://github.com/ericcurtin/agenticlinux
 
 COPY usr /usr
-COPY packages.txt build.sh setcap-from-rpmdb.sh /tmp/
+COPY packages.txt build.sh build-lib.sh setcap-from-rpmdb.sh /tmp/
 # mounted, not copied: the kernel RPMs would stay in a layer
 RUN --mount=type=bind,from=kernel,target=/run/kernel VARIANT="$VARIANT" REPO_URL="$REPO_URL" /tmp/build.sh
 

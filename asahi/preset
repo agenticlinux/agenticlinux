@@ -1,0 +1,6 @@
+# Applied at first boot: fedora-bootc's presets would enable these again
+disable sshd.service
+disable bootc-fetch-apply-updates.timer
+disable rpm-ostree-countme.timer
+disable systemd-homed-firstboot.service
+disable systemd-firstboot.service

@@ -25,7 +25,7 @@ AgenticLinux is a [bootc](https://bootc-dev.github.io/bootc/) image: the whole
 OS ships as a container, so updates are atomic and rollback is one command.
 [stateguard](stateguard/README.md) adds the same for your data: an undo for what
 an agent does to files in `/var`. Home directories are not covered by default.
-It is built from Fedora 45 (or Fedora 44) packages on the
+It is built from Fedora 45 packages on the
 [fedora-ostree-desktops](https://quay.io/organization/fedora-ostree-desktops)
 images, or from CentOS Stream 10 packages (with EPEL) on the
 [centos-bootc](https://quay.io/repository/centos-bootc/centos-bootc) image,
@@ -51,24 +51,18 @@ and available for x86_64 and aarch64.
    ```
 
 Each variant is an image tag, `docker.io/ericcurtin044/agenticlinux:<tag>`. The
-plain desktop name is the default and is Fedora 45. The `fedora45-` and
-`fedora44-` tags name the release explicitly: a `fedora44-` tag stays on
-Fedora 44 whatever the default becomes. To stay on Fedora 44, switch to its
-variant:
+plain desktop name is the default and is Fedora 45; the `fedora45-` tags name
+the release explicitly.
 
-```sh
-sudo bootc switch docker.io/ericcurtin044/agenticlinux:fedora44-kde
-```
-
-| Desktop    | Fedora 45 (the default)     | Fedora 44         |
-|------------|-----------------------------|-------------------|
-| KDE Plasma | `kde`, `fedora45-kde`       | `fedora44-kde`    |
-| GNOME      | `gnome`, `fedora45-gnome`   | `fedora44-gnome`  |
-| Sway       | `sway`, `fedora45-sway`     | `fedora44-sway`   |
-| COSMIC     | `cosmic`, `fedora45-cosmic` | `fedora44-cosmic` |
-| Xfce       | `xfce`, `fedora45-xfce`     | `fedora44-xfce`   |
-| Budgie     | `budgie`, `fedora45-budgie` | `fedora44-budgie` |
-| no desktop | `base`, `fedora45-base`     | `fedora44-base`   |
+| Desktop    | Fedora 45                   |
+|------------|-----------------------------|
+| KDE Plasma | `kde`, `fedora45-kde`       |
+| GNOME      | `gnome`, `fedora45-gnome`   |
+| Sway       | `sway`, `fedora45-sway`     |
+| COSMIC     | `cosmic`, `fedora45-cosmic` |
+| Xfce       | `xfce`, `fedora45-xfce`     |
+| Budgie     | `budgie`, `fedora45-budgie` |
+| no desktop | `base`, `fedora45-base`     |
 
 CentOS Stream 10, with EPEL, has two desktops and a base image:
 
@@ -277,11 +271,9 @@ Or switch an existing bootc system:
 sudo bootc switch docker.io/ericcurtin044/agenticlinux:kde
 ```
 
-The ISOs are named for the variant (`agenticlinux-kde-x86_64.iso`), and the
-default desktops' are Fedora 45. The Fedora 44 ones are
-`agenticlinux-fedora44-kde-x86_64.iso` and so on. The 16k and 64k ones
-(`agenticlinux-16k-kde-aarch64.iso`) are in the latest release too, added
-when their separate workflows finish.
+The ISOs are named for the variant (`agenticlinux-kde-x86_64.iso`). The 16k and
+64k ones (`agenticlinux-16k-kde-aarch64.iso`) are in the latest release too,
+added when their separate workflows finish.
 
 Each ISO has a small cloud-init qcow2 of the same name
 (`agenticlinux-kde-x86_64.qcow2`), if its build succeeded, for a VM host that
@@ -289,7 +281,7 @@ seeds cloud-init. With [vmmbox](https://github.com/ericcurtin/vmmbox) (newer tha
 0.1.41) the desktop is the version, `base` by default:
 
 ```sh
-vmmbox run agenticlinux bash          # or agenticlinux:kde, agenticlinux:fedora44-gnome
+vmmbox run agenticlinux bash          # or agenticlinux:kde, agenticlinux:gnome
 ```
 
 The qcow2 boots as a cloud image within a minute. A full disk would be 8-10 GB,
@@ -341,10 +333,6 @@ stay on the older image. [stateguard](#undo) does undo changes to data in `/var`
 it as each image left it, and can put files back. Home directories are not covered
 by default.
 
-The default tags (`kde`, `gnome`, ...) moved from Fedora 44 to Fedora 45, so a
-machine that followed one is taken to Fedora 45 by its next `bootc upgrade`.
-To stay on Fedora 44, switch to its `fedora44-` tag first.
-
 OpenClaw and OpenCode are no longer in the image. An update leaves their files
 in your home directory, but the commands and the OpenCode app go away, and a
 user unit that ran `openclaw` no longer starts.
@@ -384,7 +372,7 @@ off, with the command above, stops it.
 
 Every build is also tagged `<variant>-<version>`, the name of a
 [release](https://github.com/ericcurtin/agenticlinux/releases). The version is
-the build's, `<default Fedora release>.<date>.<run>`, for the Fedora 44 variants
+the build's, `<default Fedora release>.<date>.<run>`, for the CentOS variants
 too. Switch to one to pin it, and back to the variant's tag to follow the newest:
 
 ```sh
@@ -439,10 +427,29 @@ prefix with its kernel swapped for `kernel-16k` and, for Apple Silicon, the
 m1n1 and U-Boot updaters, `asahi-bless` to pick the boot volume, Mesa, audio). The
 branding is AgenticLinux's, as for every variant. aarch64 only.
 
-There is no installer for Apple Silicon: the Asahi installer sets up m1n1 and U-Boot, so
-install an atomic Fedora Asahi Remix first
+### Apple Silicon Macs
+
+This is [Fedora Asahi Remix](https://asahilinux.org/fedora/)'s installer, unmodified,
+with AgenticLinux's image. On a Mac that
+[Asahi supports](https://asahilinux.org/docs/platform/feature-support/overview/),
+with macOS 13.5 or newer, run this in the macOS Terminal:
+
+```sh
+curl -fL https://github.com/agenticlinux/agenticlinux/releases/latest/download/install.sh | sh
+```
+
+1. Choose the desktop (the only difference between the choices) and how much of the
+   disk it gets: it needs 33 GB, and 64 GB or more is recommended. The installer
+   shrinks macOS, which stays installed with its files.
+2. When it says so, shut down, then hold the power button until the startup options
+   appear, choose AgenticLinux and follow the prompts.
+3. At the first boot, answer the questions (keyboard, Wi-Fi if there is no cable,
+   time zone, computer name, user). It then downloads the desktop, about 6 GB, and
+   restarts into it, keeping your user and network.
+
+On a Mac that already has an atomic Fedora Asahi Remix
 ([guide](https://github.com/fedora-asahi-remix-atomic-desktops/images#how-to-use)),
-then switch:
+switch instead:
 
 ```sh
 sudo bootc switch docker.io/ericcurtin044/agenticlinux:16k-kde

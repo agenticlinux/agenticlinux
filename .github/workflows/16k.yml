@@ -21,12 +21,12 @@ env:
   REPO_URL: ${{ github.server_url }}/${{ github.repository }}
   LAYER_LIMIT: 100
 
-concurrency:
-  group: build-16k
-  cancel-in-progress: true
-
 jobs:
   build:
+    # Per job, not per run: a newer run must not cancel asahi mid-upload
+    concurrency:
+      group: build-16k-${{ matrix.variant }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -87,3 +87,26 @@ jobs:
       - uses: ./.github/actions/iso
         with:
           name: 16k-${{ matrix.variant }}
+
+  # The Apple Silicon installer (asahi/), on the latest release. It names the
+  # variants by tag, so a failed build does not stop it.
+  asahi:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    # Not while Build publishes a release: see its publish job
+    concurrency:
+      group: latest-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/free-disk-space
+      - uses: ./.github/actions/setup-buildx
+      - run: asahi/build.sh "$IMAGE" asahi-out
+      - uses: ./.github/actions/release-upload
+        with:
+          files: >-
+            asahi-out/agenticlinux-asahi.zip asahi-out/agenticlinux-asahi.zip.sha256
+            asahi-out/installer_data.json asahi-out/install.sh asahi-out/installer-*.tar.gz

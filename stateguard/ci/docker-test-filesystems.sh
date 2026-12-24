@@ -10,7 +10,7 @@ tag=stateguard-fs-test:$$
 trap 'docker rmi -f "$tag" >/dev/null 2>&1 || true' EXIT
 
 docker build -t "$tag" -f - ci <<'DOCKERFILE'
-FROM quay.io/fedora/fedora:44
+FROM quay.io/fedora/fedora:45
 RUN dnf -y install cargo rust gcc make util-linux xfsprogs btrfs-progs e2fsprogs acl attr kmod && dnf clean all
 DOCKERFILE
 

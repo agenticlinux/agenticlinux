@@ -16,9 +16,9 @@ runs:
       continue-on-error: true
       with:
         name: ${{ inputs.name }}
-    - shell: bash
+    - id: iso
+      shell: bash
       env:
-        GH_TOKEN: ${{ github.token }}
         NAME: ${{ inputs.name }}
       run: |
         iso="agenticlinux-$NAME-$(uname -m).iso"
@@ -30,16 +30,7 @@ runs:
         for f in "${iso%.iso}.qcow2" "${iso%.iso}.qcow2.sha256"; do
           if [ -e "$f" ]; then files+=("$f"); fi
         done
-        # Upload to the latest release, and again if Build published a newer one
-        # meanwhile. Patient: GitHub's outages answer 403 for half an hour. The
-        # last error is the annotation retry.yml reads.
-        latest() { gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>&1; }
-        n=12
-        for i in $(seq $n); do
-          out=$(tag=$(latest) || { echo "$tag"; exit 1; }
-            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}" 2>&1 &&
-            [ "$(latest)" = "$tag" ]) && break
-          echo "$out"
-          [ "$i" -lt "$n" ] || { echo "::error::$(tail -n1 <<<"$out")"; exit 1; }
-          sleep 60
-        done
+        echo "files=${files[*]}" >> "$GITHUB_OUTPUT"
+    - uses: ./.github/actions/release-upload
+      with:
+        files: ${{ steps.iso.outputs.files }}

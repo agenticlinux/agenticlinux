@@ -20,7 +20,6 @@ runs:
         rm -f "$RUNNER_TEMP/image.tar"
         case "$VARIANT" in
           centos-*) bootc=quay.io/centos-bootc/centos-bootc:stream$CENTOS ;;
-          "fedora${FEDORA_PREVIOUS}-"*) bootc=quay.io/fedora/fedora-bootc:$FEDORA_PREVIOUS ;;
           *) bootc=quay.io/fedora/fedora-bootc:$FEDORA ;;
         esac
         qcow2="agenticlinux-${NAME:-${VARIANT#"fedora$FEDORA-"}}-$(uname -m).qcow2"

@@ -1,10 +1,13 @@
 #!/bin/bash
 # Grows the root partition and its xfs file system to the disk once, as vmmbox gives
 # the VM a disk much larger than the image's. A no-op ("NOCHANGE") when it already fills it.
+# --fs-only (asahi/): the file system only, never the partition table.
 set -eu
-dev=$(findmnt -no SOURCE /sysroot)
-name=${dev##*/}
-disk=$(lsblk -no PKNAME "$dev")
-part=$(cat "/sys/class/block/$name/partition")
-growpart "/dev/$disk" "$part" || [ $? = 1 ]
+if [ "${1:-}" != --fs-only ]; then
+  dev=$(findmnt -no SOURCE /sysroot)
+  name=${dev##*/}
+  disk=$(lsblk -no PKNAME "$dev")
+  part=$(cat "/sys/class/block/$name/partition")
+  growpart "/dev/$disk" "$part" || [ $? = 1 ]
+fi
 xfs_growfs /var > /dev/null

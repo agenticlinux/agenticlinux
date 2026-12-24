@@ -1,0 +1,14 @@
+# Files added to root.img by hand (a user, a Wi-Fi profile) have no SELinux label
+[Unit]
+Description=Label files added to the disk image
+ConditionPathExists=!/var/lib/agenticlinux/staged
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/restorecon -iR /etc /var/home /var/roothome
+
+[Install]
+WantedBy=sysinit.target

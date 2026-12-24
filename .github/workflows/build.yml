@@ -15,10 +15,8 @@ on:
 env:
   IMAGE: docker.io/${{ vars.DOCKER_HUB_USER }}/agenticlinux
   # The default Fedora release: the plain tags (kde, gnome, ...) are its
-  # variants, and it is the release tag's prefix. FEDORA_PREVIOUS is the one
-  # before, kept as the fedora44-* variants.
+  # variants, and it is the release tag's prefix.
   FEDORA: 45
-  FEDORA_PREVIOUS: 44
   CENTOS: 10
   REPO_URL: ${{ github.server_url }}/${{ github.repository }}
   # Docker's overlay2 store refuses images of over 125 layers ("max depth
@@ -44,7 +42,7 @@ concurrency:
 # HVF guests on the Intel macOS runners are 5-10x slower.
 jobs:
   # The variants are named after their desktop, prefixed with the distribution
-  # and, for Fedora, its release (fedora45-kde, fedora44-kde, centos-kde); that
+  # and, for Fedora, its release (fedora45-kde, centos-kde); that
   # is also the public tag. The default Fedora release's variants also get the
   # plain desktop name as a tag (kde for fedora45-kde), see push, and as the
   # ISO name (iso).
@@ -64,12 +62,10 @@ jobs:
           echo "tag=$FEDORA.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
           f=quay.io/fedora-ostree-desktops c=quay.io/centos-bootc/centos-bootc:stream$CENTOS
           variants=() bases=()
-          for r in "$FEDORA" "$FEDORA_PREVIOUS"; do
-            for d in kde:kinoite gnome:silverblue sway:sway-atomic cosmic:cosmic-atomic \
-                     xfce:xfce-atomic budgie:budgie-atomic base:base-atomic; do
-              variants+=("fedora$r-${d%:*}")
-              bases+=("fedora$r-${d%:*}" "$f/${d#*:}:$r")
-            done
+          for d in kde:kinoite gnome:silverblue sway:sway-atomic cosmic:cosmic-atomic \
+                   xfce:xfce-atomic budgie:budgie-atomic base:base-atomic; do
+            variants+=("fedora$FEDORA-${d%:*}")
+            bases+=("fedora$FEDORA-${d%:*}" "$f/${d#*:}:$FEDORA")
           done
           for d in kde gnome base; do
             variants+=("centos-$d")
@@ -102,7 +98,7 @@ jobs:
           target: chunked
           build-args: |
             BASE=${{ fromJSON(needs.setup.outputs.bases)[matrix.variant] }}
-            RECHUNKER=quay.io/fedora/fedora-bootc:${{ startsWith(matrix.variant, 'fedora44-') && env.FEDORA_PREVIOUS || env.FEDORA }}
+            RECHUNKER=quay.io/fedora/fedora-bootc:${{ env.FEDORA }}
             VARIANT=${{ matrix.variant }}
             VERSION=${{ needs.setup.outputs.tag }}
             REPO_URL=${{ env.REPO_URL }}
@@ -133,7 +129,7 @@ jobs:
         timeout-minutes: 90
         env:
           VARIANT: ${{ matrix.variant }}
-          BOOTC: ${{ startsWith(matrix.variant, 'centos-') && format('quay.io/centos-bootc/centos-bootc:stream{0}', env.CENTOS) || format('quay.io/fedora/fedora-bootc:{0}', startsWith(matrix.variant, 'fedora44-') && env.FEDORA_PREVIOUS || env.FEDORA) }}
+          BOOTC: ${{ startsWith(matrix.variant, 'centos-') && format('quay.io/centos-bootc/centos-bootc:stream{0}', env.CENTOS) || format('quay.io/fedora/fedora-bootc:{0}', env.FEDORA) }}
         run: |
           ./install-disk.sh agenticlinux:smoke "$BOOTC" "$IMAGE:$VARIANT" 60G disk.raw \
             --karg systemd.run=/usr/bin/smoke-vm --karg systemd.run_success_action=poweroff \
@@ -331,7 +327,7 @@ jobs:
         # no updates, as it never moves (README, Updates).
         env:
           VARIANT: ${{ matrix.variant }}
-          BUILDER: ${{ startsWith(matrix.variant, 'centos-') && format('quay.io/centos/centos:stream{0}', env.CENTOS) || format('fedora:{0}', startsWith(matrix.variant, 'fedora44-') && env.FEDORA_PREVIOUS || env.FEDORA) }}
+          BUILDER: ${{ startsWith(matrix.variant, 'centos-') && format('quay.io/centos/centos:stream{0}', env.CENTOS) || format('fedora:{0}', env.FEDORA) }}
         run: |
           # The default release's ISO is named for the plain desktop
           # (agenticlinux-kde-x86_64.iso), the others for their variant
@@ -384,6 +380,9 @@ jobs:
   publish:
     needs: [setup, iso, desktop-image]
     runs-on: ubuntu-26.04
+    # Not while Build 16k's asahi job uploads: this release would miss its files
+    concurrency:
+      group: latest-release
     permissions:
       contents: write
     steps:
@@ -391,4 +390,24 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.setup.outputs.tag }}
-        run: .github/retry.sh gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+        run: |
+          # Build 16k runs less often: carry the Apple Silicon installer over
+          # from the newest release that has it. Not worth holding this one back.
+          carry() {
+            local from dir=$RUNNER_TEMP/installer
+            from=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
+              [.[] | select((.draft | not) and any(.assets[];
+                .name == "agenticlinux-asahi.zip" and .state == "uploaded"))]
+              | max_by(.published_at).tag_name // empty') || return
+            [ -n "$from" ] || return 0
+            rm -rf "$dir"
+            gh release download "$from" --repo "$GITHUB_REPOSITORY" --dir "$dir" -p 'agenticlinux-asahi.zip*' \
+              -p installer_data.json -p install.sh -p 'installer-*.tar.gz' &&
+              gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$dir"/*
+          }
+          for i in $(seq 5); do
+            carry && break
+            [ "$i" -lt 5 ] || { echo "::warning::no Apple Silicon installer on this release"; break; }
+            sleep 60
+          done
+          .github/retry.sh gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

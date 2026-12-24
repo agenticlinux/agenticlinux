@@ -17,7 +17,7 @@ See [Compared with greenboot](#compared-with-greenboot).
 
 ## Compared with greenboot
 
-Same qemu setup and failing images for both tools (Fedora 44, greenboot 0.16.4,
+Same qemu setup and failing images for both tools (Fedora, greenboot 0.16.4,
 bootc 1.16.13, XFS root, GRUB). "Worked around" means greenboot with its rollback
 trigger fixed (`Conflicts=final.target`) and an XFS freeze after each `grubenv`
 edit; on ext4 only the first is needed.
@@ -225,14 +225,14 @@ the result. This is `examples/Dockerfile` (build it from this directory with
 `docker build -f examples/Dockerfile .`):
 
 ```dockerfile
-FROM quay.io/fedora/fedora-bootc:44 AS build
+FROM quay.io/fedora/fedora-bootc:45 AS build
 RUN dnf -y install cargo gcc make
 ENV CARGO_HOME=/tmp/cargo
 COPY . /src
 WORKDIR /src
 RUN cargo test --locked && make build && make install DESTDIR=/out
 
-FROM quay.io/fedora/fedora-bootc:44
+FROM quay.io/fedora/fedora-bootc:45
 COPY --from=build /out/ /
 RUN systemctl enable bootguard-boot.service bootguard-check.service bootguard-arm.service
 RUN bootc container lint
@@ -371,9 +371,9 @@ The scripts in `ci/` are what continuous integration runs:
 
 | Script | What it does |
 |---|---|
-| `ci/adopt.sh BASE` | Builds `examples/Dockerfile` on `BASE`, which runs `cargo test --locked` and `bootc container lint`, then checks the binary and that the three units are enabled. Passed on `quay.io/fedora/fedora-bootc:44` and `quay.io/centos-bootc/centos-bootc:stream10`. |
+| `ci/adopt.sh BASE` | Builds `examples/Dockerfile` on `BASE`, which runs `cargo test --locked` and `bootc container lint`, then checks the binary and that the three units are enabled. Passed on `quay.io/fedora/fedora-bootc:45` and `quay.io/centos-bootc/centos-bootc:stream10`. |
 | `ci/check-install.sh` | Runs `make install` into a scratch `DESTDIR`, compares the file list and modes with `ci/installed-files.txt`, then runs `make uninstall` and checks nothing is left. |
-| `ci/distro-test.sh IMAGE` | In docker, installs the distribution's own Rust, then `cargo test --locked` and `make build`. Passed with Fedora 44 and CentOS Stream 10; a distribution whose Rust is older than 1.85 is reported as skipped. |
+| `ci/distro-test.sh IMAGE` | In docker, installs the distribution's own Rust, then `cargo test --locked` and `make build`. Passed with Fedora 45 and CentOS Stream 10; a distribution whose Rust is older than 1.85 is reported as skipped. |
 | `ci/licenses.sh` | `cargo deny check licenses` against `deny.toml`. |
 
 Recovery was verified under qemu on aarch64 with HVF (no emulation), on a Fedora
