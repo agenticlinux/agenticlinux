@@ -3,5 +3,24 @@
   "extends": [
     "config:recommended",
     "group:all"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "vmmbox.pin: a vmmbox release and the sha256 of its checksums.txt. semver versioning skips the qemu-* releases",
+      "managerFilePatterns": ["/^agenticdesktop/packaging/vmmbox\\.pin$/"],
+      "matchStrings": ["VMMBOX_VERSION=(?<currentValue>v\\S+)\\nVMMBOX_CHECKSUMS_SHA256=(?<currentDigest>[0-9a-f]{64})"],
+      "depNameTemplate": "ericcurtin/vmmbox",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Own PR; group:all's inherited groupSlug would merge it into the rest",
+      "matchDepNames": ["ericcurtin/vmmbox"],
+      "groupName": "vmmbox",
+      "groupSlug": "vmmbox"
+    }
   ]
 }

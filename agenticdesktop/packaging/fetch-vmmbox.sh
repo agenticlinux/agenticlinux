@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads the vmmbox asset pinned in vmmbox.pin and checks its sha256.
+# Downloads a vmmbox asset and checks it against the release's checksums.txt, which vmmbox.pin pins.
 #   packaging/fetch-vmmbox.sh <asset> <out>   (e.g. vmmbox-aarch64-apple-darwin)
 
 set -euo pipefail
@@ -16,19 +16,22 @@ here="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 # Read the pin without sourcing it.
 pin() { sed -n "s/^$1=//p" "$here/vmmbox.pin" | head -n 1; }
 version="$(pin VMMBOX_VERSION)"
-key="VMMBOX_SHA256_${asset#vmmbox-}"
-key="${key//[-.]/_}"
-want="$(pin "$key")"
-[ -n "$version" ] || die "no VMMBOX_VERSION in vmmbox.pin"
-[ -n "$want" ] || die "no $key in vmmbox.pin"
 
-curl -fsSL --retry 5 -o "$out" "https://github.com/ericcurtin/vmmbox/releases/download/v$version/$asset" ||
-	die "could not download $asset v$version"
-if command -v sha256sum >/dev/null 2>&1; then
-	got="$(sha256sum "$out" | awk '{print $1}')"
-else
-	got="$(shasum -a 256 "$out" | awk '{print $1}')"
-fi
-[ "$got" = "$want" ] || die "$asset has sha256 $got, not the $want pinned in vmmbox.pin"
+# Downloads $1 to $out and checks that its sha256 is $2.
+fetch() {
+	curl -fsSL --retry 5 -o "$out" "https://github.com/ericcurtin/vmmbox/releases/download/$version/$1" ||
+		die "could not download $1 $version"
+	if command -v sha256sum >/dev/null 2>&1; then
+		got="$(sha256sum "$out" | awk '{print $1}')"
+	else
+		got="$(shasum -a 256 "$out" | awk '{print $1}')"
+	fi
+	[ "$got" = "$2" ] || die "$1 $version has sha256 $got, not '$2'"
+}
+
+fetch checksums.txt "$(pin VMMBOX_CHECKSUMS_SHA256)"
+want="$(awk -v asset="$asset" '$2 == asset {print $1}' "$out")"
+[ -n "$want" ] || die "no $asset in checksums.txt $version"
+fetch "$asset" "$want"
 chmod +x "$out"
 printf '%s\n' "$out"
