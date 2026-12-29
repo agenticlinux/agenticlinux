@@ -542,7 +542,7 @@ The smoke test runs in a container of the image; it pulls a small local model
 and runs each agent on it, so it takes a while:
 
 ```sh
-docker build -f test/Dockerfile --build-arg IMAGE=agenticlinux:kde -t agenticlinux:smoke .
+docker build -f test/Dockerfile --build-arg IMAGE=agenticlinux:fedora45-kde -t agenticlinux:smoke .
 docker run --rm agenticlinux:smoke smoke-vm
 ```
 
@@ -552,3 +552,8 @@ which covers what needs a real boot: Docker (rootful and rootless) and podman.
 on both architectures. A fork needs the `DOCKER_HUB_USER` variable, the
 `DOCKER_HUB_PAT` secret, and an `assets` release with the logo files, which
 `build.sh` downloads from `REPO_URL`.
+
+## Contributing
+
+Contributors are welcome, whether with code, docs, bug reports or testing on
+hardware we lack. See [CONTRIBUTING.md](CONTRIBUTING.md) for where to start.
