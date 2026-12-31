@@ -33,7 +33,7 @@ fn wait_deadline(child: &mut Child, timeout: Duration) -> std::io::Result<Option
             let _ = child.wait();
             return Ok(None);
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -41,6 +41,17 @@ fn wait_deadline(child: &mut Child, timeout: Duration) -> std::io::Result<Option
 pub fn run_timeout(mut cmd: Command, timeout: Duration) -> std::io::Result<Option<ExitStatus>> {
     cmd.process_group(0);
     wait_deadline(&mut cmd.spawn()?, timeout)
+}
+
+/// `run_timeout` with `input` on the command's stdin.
+pub fn run_timeout_input(mut cmd: Command, mut input: impl Read + Send + 'static, timeout: Duration) -> std::io::Result<Option<ExitStatus>> {
+    let mut child = cmd.process_group(0).stdin(Stdio::piped()).spawn()?;
+    let mut stdin = child.stdin.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
+    // The copy fails if the command stops reading early; its status says why.
+    let feeder = std::thread::spawn(move || std::io::copy(&mut input, &mut stdin));
+    let st = wait_deadline(&mut child, timeout);
+    let _ = feeder.join();
+    st
 }
 
 /// Run a command and return its stdout; an error if it cannot run, fails or

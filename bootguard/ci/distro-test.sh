@@ -6,7 +6,7 @@ set -eu
 if [ "${1:-}" = --inside ]; then
   # shellcheck source=/dev/null
   . /etc/os-release
-  dnf -y install cargo gcc make
+  dnf -y install cargo gcc make bzip2 gzip lz4 xz zstd
   msrv=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)
   have=$(rustc --version | cut -d' ' -f2)
   echo "$PRETTY_NAME: rustc $have, cargo $(cargo --version | cut -d' ' -f2); rust-version $msrv"

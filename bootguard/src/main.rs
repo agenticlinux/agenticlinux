@@ -223,10 +223,32 @@ fn guard_trial(digest: &str) -> Res<()> {
     Ok(())
 }
 
+/// Why ostree could not finalize the last update. It leaves the message here until
+/// ostree-boot-complete.service, which runs after us, removes it.
+fn finalize_failure() -> Option<String> {
+    let text = std::fs::read_to_string(paths::abs("/boot/ostree/finalize-failure.stamp")).ok()?;
+    Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+fn notify_not_finalized(why: &str) {
+    notify(&format!(
+        "The last update was not applied, because ostree could not finalize it: {why}. For details, run `journalctl -u ostree-finalize-staged.service`."
+    ));
+}
+
+/// Reject the image we fell back from, unless it was `not_finalized`: then it never
+/// got to boot, and may be tried again.
+fn judge_fallback(target: &str, not_finalized: Option<String>) {
+    match not_finalized {
+        Some(e) => notify_not_finalized(&e),
+        None => reject(target, "it never completed a boot (the bootloader fell back to the previous deployment)", true),
+    }
+}
+
 fn cmd_assess() -> Res<()> {
     let t = Trial::load()?;
     match t.assessment() {
-        Assessment::Idle => {}
+        Assessment::Idle => finalize_failure().iter().for_each(|e| notify_not_finalized(e)),
         Assessment::Stale => {
             info!("clearing stale trial state");
             t.backend.confirm()?;
@@ -238,8 +260,11 @@ fn cmd_assess() -> Res<()> {
         }
         Assessment::FellBack { target } => {
             info!("trial of {target} failed; bootloader returned us to {}", t.booted.digest);
+            let failure = finalize_failure();
+            // If the image is the default, it was deployed all the same: ostree failed later, or the stamp is old.
+            let deployed = failure.is_none() || !bootc::booted_is_default()?;
             t.backend.make_fallback_permanent()?;
-            reject(&target, "it never completed a boot (the bootloader fell back to the previous deployment)", true);
+            judge_fallback(&target, failure.filter(|_| !deployed));
             sys::retry(|| t.backend.forget())?;
         }
         Assessment::Exhausted { target } => {
@@ -611,5 +636,26 @@ mod tests {
         clear_notices();
         assert!(!root.path("/etc/motd.d/bootguard").exists() && !root.path("/etc/motd.d/old").exists());
         assert!(root.path("/etc/motd.d/other").exists());
+    }
+
+    #[test]
+    fn a_failed_finalize_is_read_from_ostrees_stamp() {
+        let root = paths::TestRoot::new("stamp");
+        assert_eq!(finalize_failure(), None);
+        root.put("/boot/ostree/finalize-failure.stamp", "Finalizing deployment: Child process\nexited with code 1\n");
+        assert_eq!(finalize_failure().unwrap(), "Finalizing deployment: Child process exited with code 1");
+    }
+
+    #[test]
+    fn only_an_image_that_was_finalized_is_rejected_after_a_fallback() {
+        let root = paths::TestRoot::new("fallback");
+        judge_fallback("sha256:aa", Some("exited with code 1".into()));
+        assert!(rejected_digests().is_empty() && !root.path("/var/lib/bootguard/rejected").exists());
+        let motd = root.get("/etc/motd.d/bootguard").unwrap();
+        assert!(motd.contains("could not finalize it: exited with code 1."), "{motd}");
+        assert!(motd.contains("`journalctl -u ostree-finalize-staged.service`"), "{motd}");
+        judge_fallback("sha256:aa", None);
+        assert_eq!(rejected_digests(), ["sha256:aa"]);
+        assert!(root.get("/etc/motd.d/bootguard").unwrap().contains("rejected and rolled back: it never completed a boot"));
     }
 }

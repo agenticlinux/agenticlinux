@@ -12,6 +12,8 @@ RequiresMountsFor=/boot
 RequiresMountsFor=/tmp
 After=ostree-remount.service
 Before=sysinit.target
+# It deletes the message of a failed finalize, which we show.
+Before=ostree-boot-complete.service
 
 [Service]
 Type=oneshot
