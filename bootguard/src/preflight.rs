@@ -4,11 +4,11 @@
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct Finding {
@@ -146,23 +146,46 @@ fn byte_sum(f: &File, mut off: u64, mut n: u64) -> std::io::Result<u32> {
     Ok(sum)
 }
 
+/// The offset of the first non-zero byte from `o` on, or `len`.
+fn skip_zeros(f: &File, mut o: u64, len: u64) -> u64 {
+    let mut buf = [0u8; 1 << 16];
+    while o < len {
+        let k = (len - o).min(buf.len() as u64) as usize;
+        if f.read_exact_at(&mut buf[..k], o).is_err() {
+            break;
+        }
+        if let Some(i) = buf[..k].iter().position(|&b| b != 0) {
+            return o + i as u64;
+        }
+        o += k as u64;
+    }
+    o
+}
+
 /// Skip uncompressed cpio archives (early microcode) at the start of an
 /// initramfs; returns the offset after them and whether they held an init.
 pub fn initramfs_payload_offset(f: &File, len: u64) -> Result<(u64, bool), String> {
-    let (mut o, mut has_init) = (0u64, false);
+    skip_cpios(f, 0, len)
+}
+
+/// Skip zero padding and uncompressed cpio archives from `o` on.
+fn skip_cpios(f: &File, mut o: u64, len: u64) -> Result<(u64, bool), String> {
+    let (mut after_cpio, mut has_init) = (false, false);
     loop {
-        let pad_end = (o + (1 << 20)).min(len);
-        let mut z = [0u8; 1];
-        while o < pad_end && f.read_exact_at(&mut z, o).is_ok() && z[0] == 0 {
-            o += 1;
-        }
+        o = skip_zeros(f, o, len);
         let mut magic = [0u8; 6];
-        if f.read_exact_at(&mut magic, o).is_err() || cpio_has_checksum(&magic).is_none() {
+        let is_cpio = f.read_exact_at(&mut magic, o).is_ok() && cpio_has_checksum(&magic).is_some();
+        // As in the kernel: a cpio, and what follows one, starts at a multiple of 4.
+        if o < len && o % 4 != 0 && (is_cpio || after_cpio) {
+            return Err(format!("misaligned archive at offset {o}"));
+        }
+        if !is_cpio {
             return Ok((o, has_init));
         }
+        after_cpio = true;
         loop {
             let mut h = [0u8; 110];
-            f.read_exact_at(&mut h, o).map_err(|e| format!("early cpio header: {e}"))?;
+            f.read_exact_at(&mut h, o).map_err(|e| format!("cpio header: {e}"))?;
             let hex = |a: usize| std::str::from_utf8(&h[a..a + 8]).ok().and_then(|s| u64::from_str_radix(s, 16).ok());
             let crc = cpio_has_checksum(&h[..6]).ok_or("bad cpio magic")?;
             let (Some(mode), Some(fsz), Some(nsz), Some(sum)) = (hex(14), hex(54), hex(94), hex(102)) else {
@@ -172,7 +195,7 @@ pub fn initramfs_payload_offset(f: &File, len: u64) -> Result<(u64, bool), Strin
                 return Err(format!("implausible cpio name size {nsz}"));
             }
             let mut name = vec![0u8; nsz as usize];
-            f.read_exact_at(&mut name, o + 110).map_err(|e| format!("early cpio name: {e}"))?;
+            f.read_exact_at(&mut name, o + 110).map_err(|e| format!("cpio name: {e}"))?;
             if name.last() != Some(&0) {
                 return Err("cpio entry name is not NUL terminated".into());
             }
@@ -181,9 +204,9 @@ pub fn initramfs_payload_offset(f: &File, len: u64) -> Result<(u64, bool), Strin
             let data = a4(o + 110 + nsz);
             o = a4(data + fsz);
             if o > len {
-                return Err("early cpio runs past end of file".into());
+                return Err("cpio runs past end of file".into());
             }
-            if crc && byte_sum(f, data, fsz).map_err(|e| format!("early cpio data: {e}"))? as u64 != sum {
+            if crc && byte_sum(f, data, fsz).map_err(|e| format!("cpio data: {e}"))? as u64 != sum {
                 return Err(format!("checksum mismatch in cpio entry {name}"));
             }
             if name == "TRAILER!!!" {
@@ -191,7 +214,7 @@ pub fn initramfs_payload_offset(f: &File, len: u64) -> Result<(u64, bool), Strin
             }
             has_init |= is_init(&name, mode);
             if o == len {
-                return Err("early cpio ends without a trailer".into());
+                return Err("cpio ends without a trailer".into());
             }
         }
     }
@@ -202,14 +225,143 @@ pub fn detect_compression(b: &[u8]) -> Option<(&'static str, &'static [&'static 
         (&[0x28, 0xB5, 0x2F, 0xFD], "zstd", &["-tq"]),
         (&[0x1f, 0x8b], "gzip", &["-tq"]),
         (&[0xFD, b'7', b'z', b'X', b'Z', 0], "xz", &["-tq"]),
-        (&[0x04, 0x22, 0x4D, 0x18], "lz4", &["-tq"]),
+        (&[0x02, 0x21, 0x4C, 0x18], "lz4", &["-tq"]), // legacy format, the only one the kernel takes
         (b"BZh", "bzip2", &["-tq"]),
     ];
     MAGIC.iter().find(|(m, ..)| b.starts_with(m)).map(|&(_, p, a)| (p, a))
 }
 
+/// The end of the zstd frame at `o`, from its block headers.
+fn zstd_end(f: &File, mut o: u64) -> std::io::Result<u64> {
+    let mut r = BufReader::new(f);
+    r.seek(SeekFrom::Start(o))?;
+    let mut h = [0u8; 5];
+    r.read_exact(&mut h)?;
+    let d = h[4];
+    let single = d >> 5 & 1;
+    let fields = (1 - single) + [0, 1, 2, 4][usize::from(d & 3)] + [single, 2, 4, 8][usize::from(d >> 6)];
+    r.seek_relative(fields.into())?;
+    o += 5 + u64::from(fields);
+    loop {
+        let mut b = [0u8; 4];
+        r.read_exact(&mut b[..3])?;
+        let b = u32::from_le_bytes(b);
+        let size = if b >> 1 & 3 == 1 { 1 } else { b >> 3 }; // type 1: one repeated byte
+        r.seek_relative(size.into())?;
+        o += 3 + u64::from(size);
+        if b & 1 == 1 {
+            return Ok(o + u64::from(d >> 2 & 1) * 4); // checksum
+        }
+    }
+}
+
+/// The end of the lz4 stream at `o`. As in the kernel, only a zero block size or
+/// the end of the file ends one.
+fn lz4_end(f: &File, mut o: u64, len: u64) -> std::io::Result<u64> {
+    let mut r = BufReader::new(f);
+    r.seek(SeekFrom::Start(o))?;
+    while o + 4 <= len {
+        let mut b = [0u8; 4];
+        r.read_exact(&mut b)?;
+        let size = match u32::from_le_bytes(b) {
+            0 => break,
+            0x184C_2102 => 0, // the magic may repeat
+            n => n,
+        };
+        r.seek_relative(size.into())?;
+        o += 4 + u64::from(size);
+    }
+    Ok(o)
+}
+
+/// The end of the bzip2 stream at `o`: its end mark, which may start at any bit,
+/// a 32-bit checksum and padding to a full byte.
+fn bzip2_end(f: &File, mut o: u64) -> std::io::Result<u64> {
+    let mut r = BufReader::new(f);
+    r.seek(SeekFrom::Start(o))?;
+    let mut bits = 0u64;
+    loop {
+        let mut b = [0u8; 1];
+        r.read_exact(&mut b)?;
+        o += 1;
+        bits = bits << 8 | u64::from(b[0]);
+        if (0..8).any(|s| bits >> s & 0xffff_ffff_ffff == 0x1772_4538_5090) {
+            return Ok(o + 4);
+        }
+    }
+}
+
+/// One compressed archive of an initramfs, starting at `off`.
+struct Part<'a> {
+    f: &'a File,
+    off: u64,
+    prog: &'static str,
+    args: &'static [&'static str],
+    deadline: Instant,
+}
+
+impl Part<'_> {
+    fn damaged(&self) -> Finding {
+        fatal(format!("initramfs ({}) failed its integrity test; it is corrupt or truncated", self.prog))
+    }
+
+    /// The exit code of the tool for the data up to `end`, followed by `zeros` zero bytes.
+    fn test(&self, args: &[&str], end: u64, zeros: u64) -> Result<Option<i32>, Finding> {
+        let cannot = |e| note(format!("cannot verify initramfs with `{}`: {e}", self.prog));
+        let mut data = self.f.try_clone().map_err(cannot)?;
+        data.seek(SeekFrom::Start(self.off)).map_err(cannot)?;
+        let data = data.take(end - self.off).chain(std::io::repeat(0).take(zeros));
+        let mut cmd = Command::new(self.prog);
+        cmd.args(self.args).args(args).stdout(Stdio::null()).stderr(Stdio::null());
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        match crate::sys::run_timeout_input(cmd, data, left).map_err(cannot)? {
+            Some(st) => Ok(st.code()),
+            None => Err(fatal("initramfs integrity test timed out")),
+        }
+    }
+
+    /// Test a gzip or xz archive and find its end. Only decompressing shows where that
+    /// is, so search for the shortest piece that the tool finds complete.
+    fn test_and_find_end(&self, len: u64) -> Result<u64, Finding> {
+        // Mostly nothing follows, or only more of the same format.
+        if self.test(&[], len, 0)? == Some(0) {
+            return Ok(len);
+        }
+        let args: &[&str] = if self.prog == "xz" { &["--single-stream"] } else { &[] };
+        // gzip exits with 2 if other data follows.
+        let complete = |end, zeros| self.test(args, end, zeros).map(|c| c == Some(0) || (self.prog == "gzip" && c == Some(2)));
+        if !complete(len, 0)? {
+            return Err(self.damaged());
+        }
+        let mut last = [0u8; 1];
+        let mut hi = len;
+        while hi > self.off && last[0] == 0 {
+            hi -= 1;
+            self.f.read_exact_at(&mut last, hi).map_err(|e| fatal(format!("cannot read initramfs: {e}")))?;
+        }
+        // The added zeros keep gzip from taking one or two bytes of the next archive
+        // for a cut header. The end found may be short by zero bytes: padding.
+        if !complete(hi, 2)? {
+            return Ok(len); // only zeros follow
+        }
+        // What follows is mostly small, so start near the end.
+        let (mut lo, mut step) = (self.off, 512);
+        while hi - lo > 1 {
+            let mid = hi.saturating_sub(step).max(lo + (hi - lo) / 2);
+            if complete(mid, 2)? {
+                (hi, step) = (mid, step * 2);
+            } else {
+                lo = mid;
+            }
+        }
+        Ok(hi)
+    }
+}
+
+/// Like the kernel, take a sequence of cpio archives, plain or compressed, with
+/// zero padding between them.
 pub fn check_initramfs(path: &Path) -> Vec<Finding> {
-    let mut f = match File::open(path) {
+    let f = match File::open(path) {
         Ok(f) => f,
         Err(e) => return vec![fatal(format!("cannot open {}: {e}", path.display()))],
     };
@@ -217,28 +369,50 @@ pub fn check_initramfs(path: &Path) -> Vec<Finding> {
     if len < 1024 {
         return vec![fatal(format!("initramfs is only {len} bytes"))];
     }
-    let (off, has_init) = match initramfs_payload_offset(&f, len) {
+    let cpio_damaged = |e| fatal(format!("initramfs cpio is damaged: {e}"));
+    let (mut off, has_init) = match initramfs_payload_offset(&f, len) {
         Ok(r) => r,
-        Err(e) => return vec![fatal(format!("initramfs early cpio is damaged: {e}"))],
+        Err(e) => return vec![cpio_damaged(e)],
     };
     if off >= len {
         // only cpio archives: fine as a plain initramfs if it has an init
         return if has_init { vec![] } else { vec![fatal("initramfs holds only early archives and no executable init")] };
     }
-    let mut head = [0u8; 8];
-    let _ = f.read_exact_at(&mut head, off);
-    let Some((prog, args)) = detect_compression(&head) else {
-        return vec![fatal("initramfs payload has no known compression magic")];
-    };
-    let _ = f.seek(SeekFrom::Start(off));
-    let mut cmd = Command::new(prog);
-    cmd.args(args).stdin(Stdio::from(f)).stdout(Stdio::null()).stderr(Stdio::null());
-    match crate::sys::run_timeout(cmd, Duration::from_secs(180)) {
-        Ok(Some(st)) if st.success() => vec![],
-        Ok(Some(_)) => vec![fatal(format!("initramfs ({prog}) failed its integrity test; it is corrupt or truncated"))],
-        Ok(None) => vec![fatal("initramfs integrity test timed out")],
-        Err(e) => vec![note(format!("cannot verify initramfs with `{prog}`: {e}"))],
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let mut out = Vec::new();
+    while off < len {
+        match check_part(&f, off, len, deadline, &mut out).and_then(|end| skip_cpios(&f, end, len).map_err(cpio_damaged)) {
+            Ok((next, _)) => off = next,
+            Err(e) => {
+                out.push(e);
+                break;
+            }
+        }
     }
+    out
+}
+
+/// Test the compressed archive at `off` and return its end, or why the check stops here.
+fn check_part(f: &File, off: u64, len: u64, deadline: Instant, notes: &mut Vec<Finding>) -> Result<u64, Finding> {
+    let mut head = [0u8; 8];
+    let n = (len - off).min(8) as usize;
+    let _ = f.read_exact_at(&mut head[..n], off);
+    let (prog, args) = detect_compression(&head).ok_or_else(|| fatal(format!("initramfs data at offset {off} has no known compression magic")))?;
+    let part = Part { f, off, prog, args, deadline };
+    let end = match prog {
+        "zstd" => zstd_end(f, off),
+        "lz4" => lz4_end(f, off, len),
+        "bzip2" => bzip2_end(f, off),
+        _ => return part.test_and_find_end(len),
+    };
+    let end = end.ok().filter(|&e| e <= len).ok_or_else(|| part.damaged())?;
+    match part.test(&[], end, 0) {
+        Ok(Some(0)) => {}
+        Ok(_) => return Err(part.damaged()),
+        Err(e) if e.fatal => return Err(e),
+        Err(e) => notes.push(e), // no such tool: the next archive can still be tested
+    }
+    Ok(end)
 }
 
 #[derive(Deserialize, Default)]
@@ -657,6 +831,103 @@ mod tests {
     fn garbage_initramfs_rejected() {
         let p = tmp("garbage", &vec![0xA7u8; 8192]);
         assert!(check_initramfs(&p).iter().any(|f| f.fatal && f.msg.contains("magic")));
+    }
+
+    /// `data` compressed by `prog`.
+    fn pack(prog: &str, data: &[u8]) -> Vec<u8> {
+        let t = tmp(&format!("pack-{prog}-{:?}", std::thread::current().id()), data);
+        let args: &[&str] = if prog == "lz4" { &["-qlc"] } else { &["-qc"] };
+        let o = Command::new(prog).args(args).stdin(File::open(&t).unwrap()).output().unwrap_or_else(|e| panic!("{prog}: {e}"));
+        assert!(o.status.success() && !o.stdout.is_empty(), "{prog}: {o:?}");
+        o.stdout
+    }
+
+    /// A cpio of `n` bytes that do not compress to almost nothing.
+    fn noise_cpio(name: &str, n: usize) -> Vec<u8> {
+        let mut x = 1u32;
+        let noise = std::iter::repeat_with(|| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 26) as u8
+        });
+        cpio(&[(name, &noise.take(n).collect::<Vec<u8>>())])
+    }
+
+    fn check_bytes(name: &str, data: &[u8]) -> Vec<Finding> {
+        check_initramfs(&tmp(&format!("parts-{name}"), data))
+    }
+
+    fn padded(mut v: Vec<u8>, to: usize) -> Vec<u8> {
+        v.resize(v.len().next_multiple_of(to), 0);
+        v
+    }
+
+    fn rejected(r: &[Finding], why: &str) -> bool {
+        r.iter().any(|f| f.fatal && f.msg.contains(why))
+    }
+
+    #[test]
+    fn archives_may_follow_a_compressed_one() {
+        let (early, tail) = (cpio(&[("kernel/x86/microcode/a.bin", b"MICROCODE")]), noise_cpio("random", 600));
+        for prog in ["zstd", "gzip", "xz", "bzip2", "lz4"] {
+            let main = [early.clone(), pack(prog, &noise_cpio("init", 200_000))].concat();
+            assert!(check_bytes(prog, &main).is_empty(), "{prog} alone");
+            assert!(check_bytes(prog, &padded(main.clone(), 4096)).is_empty(), "{prog} + padding");
+            // An lz4 stream needs a zero word after it.
+            let main = if prog == "lz4" { [&main[..], &[0; 4]].concat() } else { main };
+            for (what, next) in [("gzip", pack("gzip", &tail)), ("zstd", pack("zstd", &tail)), ("xz", pack("xz", &tail))] {
+                let r = check_bytes(prog, &[&main[..], &next].concat());
+                assert!(r.is_empty(), "{prog} + {what}: {r:?}");
+            }
+            let r = check_bytes(prog, &[padded(main.clone(), 512), tail.clone(), pack("gzip", &tail)].concat());
+            assert!(r.is_empty(), "{prog} + padding + cpio + gzip: {r:?}");
+        }
+    }
+
+    #[test]
+    fn damage_in_any_archive_is_fatal() {
+        let tail = noise_cpio("random", 600);
+        for (a, b) in [("zstd", "gzip"), ("gzip", "zstd"), ("xz", "bzip2"), ("bzip2", "xz")] {
+            let (first, second) = (pack(a, &noise_cpio("init", 200_000)), pack(b, &tail));
+            let why = |p: &str| format!("({p}) failed its integrity test");
+            let flip = |v: &[u8]| {
+                let mut v = v.to_vec();
+                let mid = v.len() / 2;
+                v[mid] ^= 0x10;
+                v
+            };
+            let name = format!("damage-{a}");
+            assert!(check_bytes(&name, &[&first[..], &second].concat()).is_empty(), "{a} + {b}");
+            let r = check_bytes(&name, &[flip(&first), second.clone()].concat());
+            assert!(rejected(&r, &why(a)), "{a} flipped: {r:?}");
+            let r = check_bytes(&name, &[first.clone(), flip(&second)].concat());
+            assert!(rejected(&r, &why(b)), "{b} flipped: {r:?}");
+            for cut in [1, 5, second.len() / 2] {
+                let r = check_bytes(&name, &[&first[..], &second[..second.len() - cut]].concat());
+                assert!(rejected(&r, &why(b)), "{b} cut by {cut}: {r:?}");
+                let r = check_bytes(&name, &first[..first.len() - cut]);
+                assert!(rejected(&r, &why(a)), "{a} cut by {cut}: {r:?}");
+                let r = check_bytes(&name, &[&first[..first.len() - cut], &second].concat());
+                assert!(r.iter().any(|f| f.fatal), "{a} cut by {cut} + {b}: {r:?}");
+            }
+        }
+        // A cut or misaligned plain cpio after a compressed archive.
+        let first = padded(pack("zstd", &noise_cpio("init", 200_000)), 4);
+        let r = check_bytes("damage-cpio", &[&first[..], &tail[..tail.len() - 200]].concat());
+        assert!(rejected(&r, "cpio is damaged"), "{r:?}");
+        let r = check_bytes("damage-cpio", &[&first[..], &[0], &tail].concat());
+        assert!(rejected(&r, "misaligned"), "{r:?}");
+    }
+
+    #[test]
+    fn unknown_trailing_data_is_fatal() {
+        for prog in ["zstd", "gzip", "xz", "bzip2", "lz4"] {
+            let mut main = padded(pack(prog, &noise_cpio("init", 200_000)), 4);
+            main.extend([0; 4]);
+            for junk in [&b"BX"[..], b"junk", &[0xA7; 700]] {
+                let r = check_bytes(&format!("junk-{prog}"), &[&main[..], junk].concat());
+                assert!(rejected(&r, "magic"), "{prog} + {junk:?}: {r:?}");
+            }
+        }
     }
 
     #[test]

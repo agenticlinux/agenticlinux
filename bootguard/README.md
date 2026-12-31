@@ -92,10 +92,15 @@ unconfined.
    reaches userspace is still counted.
 3. **Assess (early boot).** On the trial deployment, start the watchdog. On the
    previous deployment after a fallback, make the rollback permanent and reject
-   the image.
+   the image. If ostree could not finalize it, it never got to boot: show ostree's
+   message and let it be tried again.
 4. **Check (after `multi-user.target`).** Pass: confirm the trial. Fail: reboot for
    another counted attempt, or roll back now on the last one.
 5. **Watchdog.** A trial boot not confirmed within `TRIAL_TIMEOUT` is rebooted.
+
+A local SELinux module can stop a newer image's policy from building, and then ostree
+cannot finalize the update. Build such modules into the image instead of loading them
+on the machine.
 
 One binary, `/usr/bin/bootguard`, four units:
 
@@ -112,10 +117,12 @@ One binary, `/usr/bin/bootguard`, four units:
 
 - **Kernel**: valid PE32+, EFI zboot or bzImage structure, not truncated (a raw
   arm64 `Image` only needs its header).
-- **Initramfs**: known compression after any early microcode archive, and the
-  matching integrity test (`zstd`, `gzip`, `xz`, `lz4`, `bzip2`; skipped with a
-  note if not installed). A plain cpio needs an executable `init` or a symlink
-  (its target is not followed), and its `070702` checksums must match.
+- **Initramfs**: a sequence of cpio archives, plain or compressed, with zero padding
+  between them, as the kernel takes it. Each compressed one must pass its integrity
+  test (`zstd`, `gzip`, `xz`, `lz4`, `bzip2`; skipped with a note if not installed,
+  and for `gzip` and `xz` so is all that follows), and `070702` checksums must match.
+  Other data is refused. If no archive is compressed, one must hold an
+  executable `init` or a symlink (its target is not followed).
 - **`root=`** in `usr/lib/bootc/kargs.d/*.toml` (parsed as TOML, honouring
   `match-architectures`) must name an existing device.
 - **fstab** (staged, booted and image copies): local-device entries must exist
@@ -226,7 +233,7 @@ the result. This is `examples/Dockerfile` (build it from this directory with
 
 ```dockerfile
 FROM quay.io/fedora/fedora-bootc:45 AS build
-RUN dnf -y install cargo gcc make
+RUN dnf -y install cargo gcc lz4 make
 ENV CARGO_HOME=/tmp/cargo
 COPY . /src
 WORKDIR /src

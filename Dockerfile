@@ -49,7 +49,7 @@ FROM ${KERNEL} AS kernel
 # Each is built on the variant's own base, to link against it, and installed with its
 # Makefile. HOME is /tmp as in build.sh: /root is a dangling symlink in these images.
 FROM ${BASE} AS bootguard
-RUN --mount=type=bind,source=dnf-install.sh,target=/dnf-install.sh /dnf-install.sh cargo make
+RUN --mount=type=bind,source=dnf-install.sh,target=/dnf-install.sh /dnf-install.sh cargo lz4 make
 ENV HOME=/tmp CARGO_NET_RETRY=12
 COPY bootguard /src
 RUN cd /src && cargo test --locked && make build && make install DESTDIR=/out
