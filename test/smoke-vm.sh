@@ -32,10 +32,10 @@ set -eux
 #
 # A 0.8b model at default sampling now and then never emits its end token and
 # generates until the context is full, hours away.
-# Bound the agent's turn at 4096 tokens: goose takes the limit from this
-# variable (llama-server lets a request's max_tokens override its own
-# --n-predict).
-client_env="LLMMAN_CONTEXT_LENGTH=65536 GOOSE_MAX_TOKENS=4096"
+# Bound the agent's turn at 4096 tokens, in the agent's own configuration (see
+# the turn below): llama-server lets a request's limit override its own
+# --n-predict.
+client_env="LLMMAN_CONTEXT_LENGTH=65536"
 as_test() { runuser -l test -c "$client_env $*"; }
 
 # The container job passes the workflow's token as GH_TOKEN for llmman's GitHub
@@ -46,8 +46,8 @@ as_test() { runuser -l test -c "$client_env $*"; }
 as_test_gh() { runuser ${GH_TOKEN:+--whitelist-environment=GH_TOKEN} -l test -c "$client_env $*"; }
 
 # Run a command up to three times. Clients crash now and then in the macOS
-# runners' guests (CodexBar segfaulted, goose aborted after its version); each
-# failed try is logged with the kernel's crash lines, so a retry stays visible.
+# runners' guests (CodexBar segfaulted, an agent aborted after its version);
+# each failed try is logged with the kernel's crash lines, so a retry stays visible.
 retry() {
   local i status=0
   for i in 1 2 3; do
@@ -145,7 +145,7 @@ bootc status
 # which is all the arm64, 16k and 64k jobs can check. The VM is an installed
 # system, so there it is the /etc the install left.
 test "$(systemctl is-enabled bootc-fetch-apply-updates.timer)" = enabled
-for c in "sbx version" "llmman --version" "herdr --version" "goose --version" \
+for c in "sbx version" "llmman --version" "herdr --version" \
          "codexbar --version" "qemu-img --version" "openshell --version" "nvkectl version" \
          "openshell-console -help" \
          "nerdctl --version" "kind version" "kubectl version --client" "helm version" "clusterctl version"; do
@@ -178,7 +178,6 @@ while read -r bin entry exe; do
     exit 1
   fi
 done <<EOF
-goose-desktop        Goose                 lib/Goose/Goose
 google-chrome-stable google-chrome         lib/google-chrome/chrome
 codexbar-linux       com.steipete.CodexBar bin/codexbar-linux
 EOF
@@ -190,7 +189,14 @@ retry as_test "QT_QPA_PLATFORM=offscreen timeout 120 /usr/libexec/codexbar-autos
   for i in \$(seq 60); do codexbar-linux --snapshot >/dev/null 2>&1 && break; sleep 1; done
   codexbar-linux --autostart status | grep -q '\"enabled\":true' && codexbar-linux --quit && wait"
 
-# Agents on a local model through llmman. A turn that runs away (see above)
+# No agent is in the image. Install one as a user would: npm's default prefix must
+# be the user's home, as /usr is read-only, and its bin directory on PATH. pi has
+# a short prompt, and shorter still without tools.
+patiently as_test "npm install -g @earendil-works/pi-coding-agent"
+as_test "test \"\$(command -v pi)\" = ~/.local/bin/pi"
+retry as_test "pi --version"
+
+# That agent on a local model through llmman. A turn that runs away (see above)
 # fails with the token limit, in about 10 minutes at the 7-8 tokens/s these
 # runners generate, and is retried; each sample is independent and a retry
 # finds the prompt already in llama-server's cache, so it costs generation time
@@ -290,9 +296,15 @@ if [ "$inference" != 0 ]; then
   # has answered 429, which three quick tries do not outlast
   patiently as_test "llmman pull qwen3.5:0.8b"
   prompt="Reply with exactly the word OK and nothing else"
-  # No extensions, so no tools: the turn only asks for a word, and a 0.8b model
-  # that has them calls one with bad arguments
-  retry as_test "timeout 1800 llmman launch goose --model qwen3.5:0.8b -- run --no-session --no-profile -t '$prompt'"
+  # pi asks for up to 16384 tokens unless told otherwise. llmman adds its models
+  # to this file and keeps the override, whose key must be the id llmman gives the
+  # model there: pi ignores any other.
+  runuser -l test -c 'mkdir -p ~/.pi/agent && cat >~/.pi/agent/models.json' <<EOF
+{"providers": {"llmman": {"modelOverrides": {"docker.io/ai/qwen3.5:0.8b": {"maxTokens": 4096}}}}}
+EOF
+  # No tools: the turn only asks for a word, and a 0.8b model that has them calls
+  # one with bad arguments
+  retry as_test "timeout 1800 llmman launch pi --model qwen3.5:0.8b -- --print --no-session --no-tools --no-extensions --no-skills '$prompt'"
 fi
 
 # stateguard: its units are up, a deletion under /var can be undone, homes are not

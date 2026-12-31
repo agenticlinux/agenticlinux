@@ -324,8 +324,9 @@ done
 [ "$KPAGE" = 16k ] || nvidia-ctk runtime configure --runtime=docker
 
 # --- Agents -----------------------------------------------------------------
-# OpenClaw, OpenCode and Hermes are not in the image: AgenticDesktop runs each
-# from its container image in an OpenShell sandbox, pulled at first use.
+# None is in the image: users install the ones they want (README, Agents), and
+# AgenticDesktop runs OpenClaw, OpenCode and Hermes from their container images.
+#
 # Node is upstream's: the distribution's links the system SQLite, which has had
 # a WAL corruption bug (3.51.2).
 NODE=$(curl https://nodejs.org/dist/index.json |
@@ -333,6 +334,11 @@ NODE=$(curl https://nodejs.org/dist/index.json |
 curl "https://nodejs.org/dist/${NODE}/node-${NODE}-linux-${NODE_ARCH}.tar.xz" |
   tar xJ -C /usr --strip-components=1 --no-same-owner \
     --exclude='*/CHANGELOG.md' --exclude='*/LICENSE' --exclude='*/README.md'
+# npm's own prefix is /usr, read-only on the installed system. ~/.local/bin is on
+# PATH (/etc/skel/.bashrc). This is npm's builtin config, the lowest in priority:
+# ~/.npmrc, npm_config_prefix and --prefix still win. It applies to root too, so
+# an npm install -g into the image, here or in a derived one, needs --prefix /usr.
+echo 'prefix=~/.local' > /usr/lib/node_modules/npm/npmrc
 
 curl -o /usr/bin/llmman \
   "https://github.com/llmmanorg/llmman/releases/latest/download/llmman-$(uname -m)-unknown-linux-gnu"
@@ -407,26 +413,6 @@ mkdir /tmp/openshell
 /usr/bin/openshell --version
 
 # --- Desktop apps -----------------------------------------------------------
-# Goose: the desktop app's RPM, from the newest release that has this
-# architecture's uploaded. Releases are published before their assets are (the
-# last of 1.51.0's came 18 hours later) and 1.47.0 has no arm64 RPM at all.
-# The file names say arm64 and x86_64, where uname says aarch64. The RPM
-# installs into /usr/lib already, and carries the goose CLI at
-# resources/bin/goose: the same binary, at the same version, as the release's
-# standalone archive, so /usr/bin/goose links to it instead of a second 285 MB
-# copy. goose-desktop is the name llmman looks for.
-goose_url=https://github.com/aaif-goose/goose/releases
-goose_tags=$(retry release_tags "$goose_url")
-for goose in $goose_tags; do
-  goose_rpm=Goose-${goose#v}-1.${ARCH/amd64/x86_64}.rpm
-  command curl -fsIL --retry 5 -o /dev/null "$goose_url/download/$goose/$goose_rpm" && break
-done
-curl -o /tmp/goose.rpm "$goose_url/download/$goose/$goose_rpm"
-dnf -y install /tmp/goose.rpm
-ln -sfn ../lib/Goose/resources/bin/goose /usr/bin/goose
-ln -sfn ../lib/Goose/Goose /usr/bin/goose-desktop
-/usr/bin/goose --version
-
 # CodexBar: a Swift CLI and a Qt tray app over it, from the newest stable
 # release whose Linux archives are all uploaded (that takes minutes after
 # publishing). The CLI finds its resource bundle beside its resolved path,
