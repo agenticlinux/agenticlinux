@@ -4,9 +4,9 @@
 
 <h1 align="center">AgenticLinux</h1>
 
-A Linux desktop built for working with AI agents. Everything is there on
-first boot: the `goose` agent and its [desktop app](https://goose-docs.ai),
-[herdr](https://herdr.dev) to run agents side by side,
+A Linux desktop built for working with AI agents. The agents themselves are not in
+the image: you [install the ones you want](#agents). Everything around them is
+there on first boot: [herdr](https://herdr.dev) to run agents side by side,
 [CodexBar](https://codex.bar) to keep an eye on their usage limits, Google
 Chrome, [llmman](https://github.com/llmmanorg/llmman) to run models locally or
 connect any agent to any provider, [Docker Engine](https://docs.docker.com/engine/)
@@ -43,11 +43,18 @@ and available for x86_64 and aarch64.
    sudo usermod -aG docker "$USER"
    ```
 
-3. Run an agent on a local model, or on any hosted provider:
+3. Install an agent, for example Codex. `npm` installs into your home directory,
+   so without `sudo`:
 
    ```sh
-   llmman launch goose --model qwen3.8
-   llmman launch goose --provider openrouter --model qwen/qwen3-coder
+   npm install -g @openai/codex
+   ```
+
+4. Run it on a local model, or on any hosted provider:
+
+   ```sh
+   llmman launch codex --model qwen3.8
+   llmman launch codex --provider openrouter --model qwen/qwen3-coder
    ```
 
 Each variant is an image tag, `docker.io/ericcurtin044/agenticlinux:<tag>`. The
@@ -104,20 +111,22 @@ the desktops that exist there, and Kata Containers and the Kubernetes node
 components are on Fedora only. CentOS Stream's kernel tracks the next RHEL 10
 minor release.
 
-## Signing in to the agents
+## Agents
+
+No agent is in the image; install each one when you need it. `npm install -g` puts
+it in `~/.local`, whose `bin` directory is on your `PATH`. Image
+[updates](#updates) leave it alone, so update it yourself, with the same command.
+A `prefix` in your own `~/.npmrc` still wins.
+
+### Signing in
 
 On a local model, through `llmman launch`, the agents need no account.
-Otherwise run `goose configure` once, or, before `llmman launch --provider ...`,
-export the provider's key (`OPENROUTER_API_KEY`, ...); `llmman providers` shows
-which are set. Credentials stay in your home directory, which
-[updates](#updates) leave alone.
+Otherwise sign in the way the agent documents, or, before
+`llmman launch --provider ...`, export the provider's key (`OPENROUTER_API_KEY`,
+...); `llmman providers` shows which are set. Credentials stay in your home
+directory, which updates leave alone too.
 
 ## Desktop apps
-
-Goose's desktop app is installed from its RPM, and starts from the applications
-menu or as `goose-desktop`. It installs under `/usr/lib` and carries the `goose`
-CLI, which `/usr/bin/goose` links to, so the CLI and the app are always the same
-version.
 
 **CodexBar** shows the agents' usage limits and spend in the tray, or with
 `codexbar usage` in a terminal. It starts at login (see its Settings); GNOME
@@ -333,9 +342,14 @@ stay on the older image. [stateguard](#undo) does undo changes to data in `/var`
 it as each image left it, and can put files back. Home directories are not covered
 by default.
 
-OpenClaw and OpenCode are no longer in the image. An update leaves their files
-in your home directory, but the commands and the OpenCode app go away, and a
-user unit that ran `openclaw` no longer starts.
+OpenClaw, OpenCode, goose and goose's desktop app are no longer in the image. An
+update leaves their files in your home directory, but the commands and the OpenCode
+and Goose apps go away, and a user unit that ran `openclaw` no longer starts. To get
+the `goose` command back, in `~/.local/bin`:
+
+```sh
+curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash
+```
 
 Updates are automatic. bootc's timer, `bootc-fetch-apply-updates.timer`, is on in
 every image. It checks an hour after boot and then eight hours after each earlier
@@ -539,7 +553,7 @@ docker load -i image.tar   # loads it as agenticlinux:fedora45-kde
 ```
 
 The smoke test runs in a container of the image; it pulls a small local model
-and runs each agent on it, so it takes a while:
+and runs an agent on it, so it takes a while:
 
 ```sh
 docker build -f test/Dockerfile --build-arg IMAGE=agenticlinux:fedora45-kde -t agenticlinux:smoke .
