@@ -29,7 +29,7 @@ RUN dnf remove -y '*-firmware' linux-firmware-whence 'qemu-user-static*' microco
 COPY rootfs/ /
 COPY --from=openshell-console /usr/local/bin/console /usr/bin/openshell-console
 COPY --from=openshell-console /srv/static /usr/share/openshell-console
-ADD --chmod=644 https://raw.githubusercontent.com/ai-openshell/console/v0.1.6/LICENSE /usr/share/licenses/openshell-console/LICENSE
+COPY --from=repo usr/share/licenses/openshell-console/LICENSE /usr/share/licenses/openshell-console/LICENSE
 COPY --chmod=0755 --from=guest provision.sh /usr/lib/agenticdesktop/provision.sh
 # vmmbox's mount point for a macOS home; see the main Dockerfile
 COPY --from=repo usr/lib/tmpfiles.d/agenticlinux-users.conf /usr/lib/tmpfiles.d/

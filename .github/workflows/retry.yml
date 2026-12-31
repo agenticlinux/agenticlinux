@@ -2,8 +2,9 @@ name: Retry
 
 # A hosted runner now and then dies mid-job ("lost communication with the
 # server") or is so slow that a job hits its timeout-minutes, failing a Build
-# run that is otherwise green, and GitHub now and then fails to start a job. Re-run
-# the failed jobs when that is the only kind of failure; anything else stays red.
+# run that is otherwise green, GitHub now and then fails to start a job, and a
+# server now and then answers buildx with a 5xx. Re-run the failed jobs when that
+# is the only kind of failure; anything else stays red.
 on:
   workflow_run:
     workflows: [Build, Build 16k, Build 64k, agenticdesktop, bootguard, stateguard]
@@ -37,6 +38,7 @@ jobs:
             ^Failed to resolve action download info\.$
             ^The HTTP request timed out after [0-9:]+\.$
             The job was not acquired by Runner of type hosted
+            ^buildx failed with: .*(invalid response status|unexpected status from [A-Z]+ request to https://[^ ]+:) 5[0-9][0-9]( [A-Za-z -]+)?$
         run: |
           jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | select(.conclusion | IN("failure", "cancelled", "timed_out")) | "\(.id)\t\(.name)"')
