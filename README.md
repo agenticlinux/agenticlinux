@@ -4,7 +4,7 @@
 
 <h1 align="center">AgenticLinux</h1>
 
-A Linux desktop built for working with AI agents. The agents themselves are not in
+A Linux OS built for working with AI agents. The agents themselves are not in
 the image: you [install the ones you want](#agents). Everything around them is
 there on first boot: [herdr](https://herdr.dev) to run agents side by side,
 [CodexBar](https://codex.bar) to keep an eye on their usage limits, Google
@@ -18,8 +18,7 @@ connect any agent to any provider, [Docker Engine](https://docs.docker.com/engin
 [nvkectl](https://docs.nvidia.com/nvke/) to run GPU Kubernetes clusters (and
 `agenticlinux-k8s` for a single-node one on your own machine),
 GPU runtimes for Vulkan, ROCm and NVIDIA/CUDA, and a full developer
-toolset. [AgenticDesktop](#agenticdesktop) adds OpenClaw, OpenCode and Hermes,
-each in an OpenShell sandbox, at a click.
+toolset.
 
 AgenticLinux is a [bootc](https://bootc-dev.github.io/bootc/) image: the whole
 OS ships as a container, so updates are atomic and rollback is one command.
@@ -33,7 +32,9 @@ and available for x86_64 and aarch64.
 
 ## Quick start
 
-1. Download the ISO for your desktop and architecture from the
+1. Pick an image from the tables below: `base` has no graphical interface;
+   others, such as `kde` or `gnome`, have one. Download its ISO for your
+   architecture from the
    [latest release](https://github.com/ericcurtin/agenticlinux/releases/latest),
    boot it and install as usual.
 2. Add yourself to the `docker` group, then log out and back in (or use
@@ -58,56 +59,57 @@ and available for x86_64 and aarch64.
    ```
 
 Each variant is an image tag, `docker.io/ericcurtin044/agenticlinux:<tag>`. The
-plain desktop name is the default and is Fedora 45; the `fedora45-` tags name
-the release explicitly.
+plain name is the default and is Fedora 45; the `fedora45-` tags name the
+release explicitly.
 
-| Desktop    | Fedora 45                   |
+| Interface  | Fedora 45                   |
 |------------|-----------------------------|
+| none       | `base`, `fedora45-base`     |
 | KDE Plasma | `kde`, `fedora45-kde`       |
 | GNOME      | `gnome`, `fedora45-gnome`   |
 | Sway       | `sway`, `fedora45-sway`     |
 | COSMIC     | `cosmic`, `fedora45-cosmic` |
 | Xfce       | `xfce`, `fedora45-xfce`     |
 | Budgie     | `budgie`, `fedora45-budgie` |
-| no desktop | `base`, `fedora45-base`     |
 
-CentOS Stream 10, with EPEL, has two desktops and a base image:
+CentOS Stream 10, with EPEL, has a base image and two with a graphical
+interface:
 
-| Desktop    | CentOS Stream 10 |
+| Interface  | CentOS Stream 10 |
 |------------|------------------|
+| none       | `centos-base`    |
 | KDE Plasma | `centos-kde`     |
 | GNOME      | `centos-gnome`   |
-| no desktop | `centos-base`    |
 
 The `16k-` variants are the Fedora 45 variants with a 16 KiB-page kernel, for Apple
 Silicon Macs (see [16k kernels](#16k-kernels)):
 
-| Desktop    | 16k, Fedora 45                      |
+| Interface  | 16k, Fedora 45                      |
 |------------|-------------------------------------|
+| none       | `16k-base`, `16k-fedora45-base`     |
 | KDE Plasma | `16k-kde`, `16k-fedora45-kde`       |
 | GNOME      | `16k-gnome`, `16k-fedora45-gnome`   |
 | Sway       | `16k-sway`, `16k-fedora45-sway`     |
 | COSMIC     | `16k-cosmic`, `16k-fedora45-cosmic` |
 | Xfce       | `16k-xfce`, `16k-fedora45-xfce`     |
 | Budgie     | `16k-budgie`, `16k-fedora45-budgie` |
-| no desktop | `16k-base`, `16k-fedora45-base`     |
 
 The `64k-` variants are the same with a 64 KiB-page kernel, for the NVIDIA DGX
 Spark and other Arm servers (see [64k kernels](#64k-kernels)):
 
-| Desktop    | 64k, Fedora 45                      |
+| Interface  | 64k, Fedora 45                      |
 |------------|-------------------------------------|
+| none       | `64k-base`, `64k-fedora45-base`     |
 | KDE Plasma | `64k-kde`, `64k-fedora45-kde`       |
 | GNOME      | `64k-gnome`, `64k-fedora45-gnome`   |
 | Sway       | `64k-sway`, `64k-fedora45-sway`     |
 | COSMIC     | `64k-cosmic`, `64k-fedora45-cosmic` |
 | Xfce       | `64k-xfce`, `64k-fedora45-xfce`     |
 | Budgie     | `64k-budgie`, `64k-fedora45-budgie` |
-| no desktop | `64k-base`, `64k-fedora45-base`     |
 
 The variants carry the same packages on both distributions, so the list is
 what CentOS Stream 10, EPEL 10 and RPM Fusion have: GNOME and KDE Plasma are
-the desktops that exist there, and Kata Containers and the Kubernetes node
+the graphical interfaces that exist there, and Kata Containers and the Kubernetes node
 components are on Fedora only. CentOS Stream's kernel tracks the next RHEL 10
 minor release.
 
@@ -126,7 +128,7 @@ Otherwise sign in the way the agent documents, or, before
 ...); `llmman providers` shows which are set. Credentials stay in your home
 directory, which updates leave alone too.
 
-## Desktop apps
+## Graphical apps
 
 **CodexBar** shows the agents' usage limits and spend in the tray, or with
 `codexbar usage` in a terminal. It starts at login (see its Settings); GNOME
@@ -250,7 +252,8 @@ turn off). A critically low battery shuts the machine down instead.
   `.target` are masked.
 - KDE and GNOME (and Budgie) default to no idle sleep.
 
-To undo it, do both systemd steps, then the desktop settings, and reboot:
+To undo it, do both systemd steps, then the power settings of your graphical
+interface, if the image has one, and reboot:
 
 ```sh
 # 1. replace the drop-ins: a file of the same name in /etc wins
@@ -287,7 +290,7 @@ added when their separate workflows finish.
 Each ISO has a small cloud-init qcow2 of the same name
 (`agenticlinux-kde-x86_64.qcow2`), if its build succeeded, for a VM host that
 seeds cloud-init. With [vmmbox](https://github.com/ericcurtin/vmmbox) (newer than
-0.1.41) the desktop is the version, `base` by default:
+0.1.41) the variant is the version, `base` by default:
 
 ```sh
 vmmbox run agenticlinux bash          # or agenticlinux:kde, agenticlinux:gnome
@@ -342,7 +345,7 @@ stay on the older image. [stateguard](#undo) does undo changes to data in `/var`
 it as each image left it, and can put files back. Home directories are not covered
 by default.
 
-OpenClaw, OpenCode, goose and goose's desktop app are no longer in the image. An
+OpenClaw, OpenCode, goose and goose's graphical app are no longer in the image. An
 update leaves their files in your home directory, but the commands and the OpenCode
 and Goose apps go away, and a user unit that ran `openclaw` no longer starts. To get
 the `goose` command back, in `~/.local/bin`:
@@ -351,22 +354,37 @@ the `goose` command back, in `~/.local/bin`:
 curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash
 ```
 
-Updates are automatic. bootc's timer, `bootc-fetch-apply-updates.timer`, is on in
-every image. It checks an hour after boot and then eight hours after each earlier
-check, each time plus a random delay of up to two hours, and the machine reboots
-by itself as soon as a check has staged a new image. It does not ask: whatever is
-running, the agents included, is stopped. The image is rebuilt every 4 hours (the
-`16k-` and `64k-` variants every 12) and each build that passes its tests is a new
-image, so a machine that stays up will often find one at a check and reboot
-several times a day. One command turns it off, and the setting stays through later
-updates; the same command with `enable` turns it back on:
+In the images with a graphical interface, updates are automatic: bootc's timer,
+`bootc-fetch-apply-updates.timer`, is on. It checks an hour after boot and then
+eight hours after each earlier check, each time plus a random delay of up to two
+hours, and the machine reboots by itself as soon as a check has staged a new image.
+It does not ask: whatever is running, the agents included, is stopped. The image is
+rebuilt every 4 hours (the `16k-` and `64k-` variants every 12) and each build that
+passes its tests is a new image, so a machine that stays up will often find one at a
+check and reboot several times a day.
+
+In the base images (`base`, `centos-base`, `16k-base` and `64k-base`) the timer is off,
+because it reboots the machine without asking. **With it off, a machine gets no security
+updates until someone updates it.** To update by hand:
 
 ```sh
-sudo systemctl disable --now bootc-fetch-apply-updates.timer
+sudo bootc upgrade
+sudo systemctl reboot  # when it suits you
+```
+
+To turn automatic updates on, in any image:
+
+```sh
 sudo systemctl enable --now bootc-fetch-apply-updates.timer
 ```
 
-With it off, an update comes only from `bootc upgrade`, as above.
+To turn them off:
+
+```sh
+sudo systemctl disable --now bootc-fetch-apply-updates.timer
+```
+
+Either setting stays through later updates.
 
 A virtual machine installed with `bootc install to-disk` from an older image needs
 `sudo systemctl mask boot.automount` and a reboot once, because no update can reach
@@ -382,7 +400,7 @@ reboot, so the machine restarts into the image it already runs. While the
 variant's tag still serves a rejected image, each check stages it again and
 reboots for it, into the image the machine already runs. That repeats every one
 to three hours until a newer image is published under the tag. Turning the timer
-off, with the command above, stops it.
+off, with the `disable` command above, stops it.
 
 Every build is also tagged `<variant>-<version>`, the name of a
 [release](https://github.com/ericcurtin/agenticlinux/releases). The version is
@@ -452,13 +470,13 @@ with macOS 13.5 or newer, run this in the macOS Terminal:
 curl -fL https://github.com/agenticlinux/agenticlinux/releases/latest/download/install.sh | sh
 ```
 
-1. Choose the desktop (the only difference between the choices) and how much of the
+1. Choose the image (the only difference between the choices) and how much of the
    disk it gets: it needs 33 GB, and 64 GB or more is recommended. The installer
    shrinks macOS, which stays installed with its files.
 2. When it says so, shut down, then hold the power button until the startup options
    appear, choose AgenticLinux and follow the prompts.
 3. At the first boot, answer the questions (keyboard, Wi-Fi if there is no cable,
-   time zone, computer name, user). It then downloads the desktop, about 6 GB, and
+   time zone, computer name, user). It then downloads the image, about 6 GB, and
    restarts into it, keeping your user and network.
 
 On a Mac that already has an atomic Fedora Asahi Remix
@@ -473,7 +491,7 @@ In a VM or on an aarch64 machine with UEFI, install from the 16k ISO instead.
 
 `/home` and `/var` carry over and the previous image stays as the rollback, so check
 `btrfs filesystem usage /sysroot` first: the image adds about 15 GB for KDE Plasma
-(14 GB with no desktop), and `compress=zstd:1` halves that. There is no NVIDIA driver,
+(14 GB for `base`), and `compress=zstd:1` halves that. There is no NVIDIA driver,
 CUDA or ROCm; the GPU is Apple's. CI builds and smoke-tests these in a container
 only, as it has no Apple hardware to boot.
 

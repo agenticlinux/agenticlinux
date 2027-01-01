@@ -1,6 +1,6 @@
-# AgenticLinux: a bootc desktop with Docker Engine, Docker Sandboxes, OpenShell,
-# Kata Containers, llmman, nvkectl, GPU runtimes (Vulkan, ROCm, NVIDIA/CUDA) and
-# a developer toolset preinstalled.
+# AgenticLinux: a bootc Linux OS built for working with AI agents, with Docker
+# Engine, Docker Sandboxes, OpenShell, Kata Containers, llmman, nvkectl, GPU
+# runtimes (Vulkan, ROCm, NVIDIA/CUDA) and a developer toolset preinstalled.
 #
 # BASE is the upstream bootc image a variant is built from and VARIANT the
 # variant's name (the public tag). The pairs, also in the workflow's table:
@@ -10,8 +10,8 @@
 #     (the plain name, kde, is a tag of fedora45-kde, and builds locally
 #     against whatever release BASE is)
 #   centos-kde centos-gnome centos-base
-#     quay.io/centos-bootc/centos-bootc:stream10 (the desktop is installed
-#     by build.sh; CentOS has no desktop images)
+#     quay.io/centos-bootc/centos-bootc:stream10 (build.sh installs the
+#     graphical interface; CentOS has no images with one)
 #   16k-fedora45-X, X as above (and 16k-X for the plain name)
 #     the same images, with a 16 KiB-page kernel swapped in by build.sh
 #   64k-fedora45-X, X as above (and 64k-X for the plain name)

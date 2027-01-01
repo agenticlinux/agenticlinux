@@ -20,7 +20,7 @@ DESKTOPS = {
     "cosmic": "COSMIC",
     "xfce": "Xfce",
     "budgie": "Budgie",
-    "base": "no desktop",
+    "base": "base",
 }
 PACKAGE = "agenticlinux-asahi.zip"
 ICON = "agenticlinux.icns"
@@ -118,7 +118,7 @@ def main():
     os_list = [
         {
             "name": f"AgenticLinux {release} with {title}" if desktop != "base"
-            else f"AgenticLinux {release}, {title}",
+            else f"AgenticLinux {release} ({title})",
             "default_os_name": f"AgenticLinux {title}" if desktop != "base" else "AgenticLinux",
             "boot_object": "m1n1.bin",
             "next_object": "m1n1/boot.bin",

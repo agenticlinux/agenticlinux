@@ -35,7 +35,7 @@ case "$desktop" in
   cosmic)             DESKTOP=COSMIC ;;
   xfce)               DESKTOP=Xfce ;;
   budgie)             DESKTOP=Budgie ;;
-  base|centos-base)   DESKTOP="no desktop" ;;
+  base|centos-base)   DESKTOP=base ;;
   *) echo "unknown VARIANT '$VARIANT'" >&2; exit 1 ;;
 esac
 case "$desktop" in centos-*) want=centos ;; *) want=fedora ;; esac
@@ -166,10 +166,11 @@ for r in "https://download.docker.com/linux/${DISTRO}/docker-ce.repo" \
 done
 
 # --- Desktop (CentOS) -------------------------------------------------------
-# CentOS's bootc image has no desktop, so it is a group install: GNOME from
-# CentOS, KDE Plasma from EPEL, plus the groups their installer environments
-# add. Not Core and Standard: the image is complete already, and they pin
-# tools to package versions the image is ahead of, failing the transaction.
+# CentOS's bootc image has no graphical interface, so it is a group install:
+# GNOME from CentOS, KDE Plasma from EPEL, plus the groups their installer
+# environments add. Not Core and Standard: the image is complete already, and
+# they pin tools to package versions the image is ahead of, failing the
+# transaction.
 #
 # EPEL rebuilds KDE for each Qt of CentOS's appstream, package by package, and
 # until it is done the group can conflict (on 9 December, KDE Frameworks on Qt
@@ -710,7 +711,7 @@ build_initramfs
 # /etc/systemd/system/default.target, which outranks the generator directory
 # systemd-run-generator redirects default.target from, so the smoke test's
 # systemd.run= would be ignored and the guest would boot to the login prompt.
-if [ "$DISTRO" = centos ] && [ "$DESKTOP" != "no desktop" ]; then
+if [ "$DISTRO" = centos ] && [ "$DESKTOP" != base ]; then
   ln -sfn graphical.target /usr/lib/systemd/system/default.target
   rm -f /etc/systemd/system/default.target
   if [ ! -e /etc/systemd/system/display-manager.service ]; then
@@ -725,12 +726,23 @@ fi
 # The second empties /tmp (it is /var/tmp) on shutdown, as the tmpfs it replaced
 systemctl enable docker.service agenticlinux-clean-var-tmp.service
 
-# bootc's own timer fetches and applies updates (README, Updates). Enabled here
-# and not by a preset, which applies at first boot only: /etc is merged on
-# every update, so a machine that takes this image by hand gets it too. Fails
-# the build if the base image's bootc has no such unit.
-systemctl enable bootc-fetch-apply-updates.timer
-systemctl is-enabled --quiet bootc-fetch-apply-updates.timer
+# bootc's own timer fetches and applies updates and reboots without asking
+# (README, Updates): off in the base images, on in the others. Set in /etc, as a
+# preset applies at first boot only and /etc is merged on every update. The base
+# images have a preset too: CentOS's own would enable the timer again. The check
+# also fails the build if the upstream image's bootc has no such unit.
+timer=bootc-fetch-apply-updates.timer
+if [ "$DESKTOP" = base ]; then
+  echo "disable $timer" > /usr/lib/systemd/system-preset/10-agenticlinux-base.preset
+  systemctl preset "$timer"
+  # A link in /usr starts it too, and neither preset nor is-enabled looks there
+  rm -f /usr/lib/systemd/system/*.wants/"$timer"
+  timer_state=disabled
+else
+  systemctl enable "$timer"
+  timer_state=enabled
+fi
+[ "$(systemctl is-enabled "$timer")" = "$timer_state" ]
 # usr/lib/systemd/system/boot.automount masks gpt-auto's idle-unmounting /boot
 # automount, under which updates are not applied (bootc-dev/bootc#2402)
 
