@@ -54,6 +54,7 @@ jobs:
     runs-on: ubuntu-26.04
     outputs:
       tag: ${{ steps.out.outputs.tag }}
+      fedora: ${{ env.FEDORA }}
       variants: ${{ steps.out.outputs.variants }}
       bases: ${{ steps.out.outputs.bases }}
     steps:
@@ -168,7 +169,14 @@ jobs:
       fail-fast: false
       matrix:
         variant: ${{ fromJSON(needs.setup.outputs.variants) }}
-        runner: [macos-15-intel, windows-2025]
+        runner: [windows-2025]
+        # Only two on the Mac: enough to test HVF, and GitHub now and then loses
+        # an Intel Mac runner, which fails the whole run
+        include:
+          - variant: ${{ format('fedora{0}-gnome', needs.setup.outputs.fedora) }}
+            runner: macos-15-intel
+          - variant: centos-gnome
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     permissions:
       actions: read
