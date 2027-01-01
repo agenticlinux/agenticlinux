@@ -23,5 +23,6 @@ drivers="virtio_pci virtio_blk virtio_scsi virtio_mmio virtio_ring nvme ahci sd_
 # shellcheck disable=SC2086
 dracut --reproducible --no-hostonly --no-hostonly-cmdline --no-early-microcode \
   --omit "$omit" --modules "$modules" --drivers "$drivers" --tmpdir /tmp --kver "$kver" -f /tmp/initramfs.img
+[[ $(lsinitrd /tmp/initramfs.img) == *system.conf.d/10-agenticlinux-mounts.conf* ]]
 install -m 0600 /tmp/initramfs.img "/usr/lib/modules/$kver/initramfs.img"
 rm -rf /tmp/initramfs.img /var/roothome

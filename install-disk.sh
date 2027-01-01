@@ -57,7 +57,10 @@ done
 # are never switched: every later task on that vCPU ran on fwupd's shadow stack
 # and segfaulted, llama-server and journald included, and the test hung until
 # the host's two-hour timeout (centos-kde, Windows).
-vm_kargs=(--karg console=ttyS0 --karg console=ttyAMA0 --karg no_timer_check --karg nousershstk)
+# dumb: systemd asks any other serial console for its type and size, over 2 s a
+# boot when nobody answers. Whoever logs in there may have to set TERM.
+vm_kargs=(--karg console=ttyS0 --karg console=ttyAMA0 --karg no_timer_check --karg nousershstk
+  --karg systemd.tty.term.console=dumb)
 [ -z "${NO_VM_KARGS:-}" ] || vm_kargs=()
 mkfs=()
 [ -z "${MKFS_XFS:-}" ] ||
