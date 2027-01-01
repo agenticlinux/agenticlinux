@@ -699,6 +699,8 @@ done
 # already says hostonly=no), after os-release is written: dracut copies it in.
 # A 16k or 64k kernel has no initramfs yet.
 build_initramfs
+# dracut has to copy the mount limit too (system.conf.d)
+[[ $(lsinitrd "/usr/lib/modules/$KVER/initramfs.img") == *system.conf.d/10-agenticlinux-mounts.conf* ]]
 
 # CentOS's image had no display manager until the group install. Presets
 # enable GDM and SDDM; Plasma's own login manager has none.
@@ -741,6 +743,13 @@ systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target 
 
 # File capabilities: newuidmap's (see setcap-from-rpmdb.sh)
 /tmp/setcap-from-rpmdb.sh
+
+# Boot time: the trust store as a machine would rebuild it after an update
+# (atomic-update-ca-trust.service.d). The Java store's entries carry a date.
+SOURCE_DATE_EPOCH=0 update-ca-trust
+# systemd-nsresourced.socket.d replaces this link: look at it again if it moves
+ns_socket=/usr/lib/systemd/system/systemd-nsresourced.socket
+[ ! -e "$ns_socket" ] || grep -q '^Symlinks=.*/run/systemd/userdb/io.systemd.NamespaceResource' "$ns_socket"
 
 # /tmp was HOME for the build, so npm's cache and the like are dotfiles there.
 # Not /run/*: BuildKit bind-mounts its resolv.conf where the image's

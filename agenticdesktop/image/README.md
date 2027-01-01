@@ -90,12 +90,13 @@ Each cuts a wait on the way to sshd; the measurements are in the pull request's 
 
 - **Initramfs** (`initramfs.sh`): 23 MB instead of 111 MB, with only what a virtio or NVMe guest on an xfs root
   needs (no lvm, crypt, tpm2, clevis, fips, network). `modules_load=xfs` loads the xfs module at the start of it.
-- **Kernel arguments** (`usr/lib/bootc/kargs.d/10-agenticdesktop.toml`): `quiet`, `audit=0`, `tsc=reliable` and
-  `systemd.tty.term.console=dumb` with fixed columns and rows (systemd otherwise asks the serial console for its size
-  and waits for the answer). SELinux stays enforcing.
+- **Kernel arguments** (`usr/lib/bootc/kargs.d/10-agenticdesktop.toml`): `quiet`, `audit=0` and `tsc=reliable`.
+  `install-disk.sh` adds that the serial console is `dumb`. SELinux stays enforcing.
 - **Boot loader**: the grub menu timeout is 0. `/` is a bind mount of the deployment, not composefs (`prepare-root.conf`).
 - **Units**: about 50 masked (`trim-units.sh`), `multi-user.target` as the default, and `cloud-init-network` and `sshd`
   copied to `/etc` without their wait for NetworkManager (an empty `After=` in a drop-in does not remove it).
+- **Mounts**: systemd's limit of five mount events a second is raised, in the initramfs too (`10-agenticlinux-mounts.conf`).
+- **Python**: the `.pyc` files are not compared by date (a deployed file's is 1970), or cloud-init compiles every module.
 - **cloud-init**: only the NoCloud datasource and a few modules; switched off after the first boot (see above).
 - **Journal** in memory: the drop-in is `99-...` so that it sorts after the base image's persistent-journal setting.
 - **Root grow** 25 s after the boot (`agenticdesktop-growfs.timer`), off the login path. The disk starts at 32 GiB,

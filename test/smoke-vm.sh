@@ -96,6 +96,15 @@ else
   systemctl start multi-user.target network-online.target
   # The image masks it: bootc and the bootguard arm step cannot use /boot under it
   if systemctl is-active boot.automount; then false; fi
+  # The boot does not rebuild the image's trust store, nor start nsresourced,
+  # which still answers when asked (0: never started)
+  started() { systemctl show -P ExecMainStartTimestampMonotonic "$1"; }
+  test "$(started atomic-update-ca-trust.service)" = 0
+  if systemctl cat systemd-nsresourced.socket >/dev/null 2>&1; then
+    test "$(started systemd-nsresourced.service)" = 0
+    varlinkctl info /run/systemd/io.systemd.NamespaceResource
+    test -S /run/systemd/userdb/io.systemd.NamespaceResource
+  fi
   # multi-user.target starts without error when docker.service failed, and
   # dockerd has failed to start at boot (Restart=always, but only three tries
   # in 60 s) and left the service and its socket failed for good: the socket

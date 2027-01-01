@@ -43,7 +43,11 @@ RUN --mount=type=bind,source=trim-units.sh,target=/trim-units.sh \
 RUN sed -i -e 's/^set timeout=1$/set timeout=0/' -e 's/^set timeout_style=menu$/set timeout_style=hidden/' \
       /usr/lib/bootupd/grub2-static/grub-static-pre.cfg && \
     grep -q '^set timeout=0$' /usr/lib/bootupd/grub2-static/grub-static-pre.cfg
+# Before the initramfs, which takes a copy
+COPY --from=repo usr/lib/systemd/system.conf.d/10-agenticlinux-mounts.conf /usr/lib/systemd/system.conf.d/
 RUN --mount=type=bind,source=initramfs.sh,target=/initramfs.sh /initramfs.sh
+# A deployed file is dated 1970, so Python would take every .pyc for outdated and cloud-init compile its modules
+RUN python3 -m compileall -qf -j0 --invalidation-mode unchecked-hash /usr/lib/python3.* /usr/lib64/python3.*
 # dnf leaves caches and logs in /var and /tmp (bootc container lint warns about them)
 RUN dnf clean all && rm -rf /var/cache/* /var/lib/dnf /var/log/* /tmp/* /tmp/.[!.]*
 # No manuals or translations on a machine that is only ever used through ssh and commands

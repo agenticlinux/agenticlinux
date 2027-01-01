@@ -124,7 +124,7 @@ pub trait Driver: Send + Sync {
     /// when `cancel` is set, so pass a `Cancel::until`, not the engine's. A missing or stopped VM is not an error.
     fn stop(&self, image: &str, cancel: &Cancel) -> Result<(), Error>;
     /// Ends QEMU `pid` (SIGTERM, or SIGKILL if `hard`; the process tree on Windows),
-    /// refusing a pid that is not a QEMU. Stands in for the force flag `stop` lacks.
+    /// refusing a pid that is not a QEMU. Stands in for `vmmbox stop --force`, which needs 0.1.54 or later.
     fn terminate(&self, pid: u32, hard: bool) -> Result<(), Error>;
     /// The virtio-fs server pid vmmbox recorded (`fsd_pid` in the `vm.json` beside `key`);
     /// None when there is none, and on Windows.

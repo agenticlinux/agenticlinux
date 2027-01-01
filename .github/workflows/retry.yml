@@ -28,6 +28,8 @@ jobs:
           WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           EVENT: ${{ github.event.workflow_run.event }}
+          NAME: ${{ github.event.workflow_run.name }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
           # one pattern per line (grep -E)
           TRANSIENT: |-
             lost communication with the server
@@ -56,7 +58,11 @@ jobs:
               exit 0
             fi
           done <<<"$jobs"
-          # The concurrency group would cancel a newer run for this re-run; pull_request runs have their own
-          latest=$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" --json databaseId,event --jq '[.[] | select((.event == "pull_request") == (env.EVENT == "pull_request"))][0].databaseId')
+          # The concurrency group would cancel a newer run for this re-run; pull_request runs have their own.
+          # An unfinished scheduled Build of the same commit may be cancelled: the
+          # next one makes up for it, but a failed push run keeps its commit red
+          # until it is itself re-run.
+          latest=$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" --json databaseId,event,headSha,status --jq '[.[] | select((.event == "pull_request") == (env.EVENT == "pull_request"))
+            | select((env.NAME == "Build" and env.EVENT == "push" and .event == "schedule" and .headSha == env.SHA and .status != "completed") | not)][0].databaseId')
           [ "$latest" = "$RUN" ] || { echo "superseded by run $latest"; exit 0; }
           gh run rerun "$RUN" --failed
