@@ -48,8 +48,8 @@ jobs:
   # ISO name (iso).
   # "bases" maps each onto the upstream bootc image it is built from
   # (Dockerfile BASE): Fedora's desktop images, or CentOS Stream's one image,
-  # which has no desktop, so build.sh installs it. build.sh has the same table
-  # for the OS identity.
+  # which has no graphical interface, so build.sh installs one. build.sh has the
+  # same table for the OS identity.
   setup:
     runs-on: ubuntu-26.04
     outputs:

@@ -149,11 +149,21 @@ if ! systemd-detect-virt -cq; then
 fi
 
 bootc status
-# bootc's update timer is enabled by default (README, Updates). A container has
+# bootc's update timer is off in the base images (VARIANT_ID base, centos-base,
+# 16k-fedora45-base, ...) and on in the others (README, Updates). A container has
 # no systemd running: is-enabled reads the links in /etc as the image has them,
 # which is all the arm64, 16k and 64k jobs can check. The VM is an installed
 # system, so there it is the /etc the install left.
-test "$(systemctl is-enabled bootc-fetch-apply-updates.timer)" = enabled
+case "$(. /usr/lib/os-release; echo "$VARIANT_ID")" in
+  base|*-base) timer_state=disabled ;;
+  *)           timer_state=enabled ;;
+esac
+test "$(systemctl is-enabled bootc-fetch-apply-updates.timer)" = "$timer_state"
+# is-enabled does not report a link in /usr, which starts the timer all the same
+if [ "$timer_state" = disabled ]; then
+  test -z "$(find /usr/lib/systemd/system /etc/systemd/system \
+    -path '*.wants/bootc-fetch-apply-updates.timer')"
+fi
 for c in "sbx version" "llmman --version" "herdr --version" \
          "codexbar --version" "qemu-img --version" "openshell --version" "nvkectl version" \
          "openshell-console -help" \

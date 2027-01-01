@@ -42,7 +42,8 @@ make check
 **The image** is large and slow to build. Our CI allows four hours to build and test
 one variant, and the KDE build needs about 62 GB of disk space. First enable Docker's
 containerd image store, as [Building](README.md#building) in the README shows. Then,
-from the top of the repository, build the default variant, `base`, which has no desktop:
+from the top of the repository, build the default variant, `base`, which has no
+graphical interface:
 
 ```sh
 docker build --target chunked -o type=tar,dest=image.tar .
@@ -57,7 +58,8 @@ docker build -f test/Dockerfile --build-arg IMAGE=agenticlinux:base -t agenticli
 docker run --rm agenticlinux:smoke smoke-vm
 ```
 
-[Building](README.md#building) also shows how to build a variant with a desktop.
+[Building](README.md#building) also shows how to build a variant with a graphical
+interface.
 
 **What CI does:** a pull request that changes `bootguard/` or `stateguard/` runs that
 tool's checks, from a fork too. Pull requests do not build the image: that happens
