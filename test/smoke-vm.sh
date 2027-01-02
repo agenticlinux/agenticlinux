@@ -130,6 +130,8 @@ else
   uid=$(id -u test)
   loginctl enable-linger test
   systemctl start "user@$uid.service"
+  # A shutdown gives the user's services the time they ask for
+  test "$(systemctl show -P TimeoutStopUSec "user@$uid.service")" = "5min 30s"
   runuser -l test -c "export XDG_RUNTIME_DIR=/run/user/$uid SYSTEMD_PAGER=
     dockerd-rootless-setuptool.sh install --force &&
     docker --context default save hello-world | docker --context rootless load -q &&
