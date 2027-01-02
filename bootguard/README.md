@@ -1,6 +1,7 @@
 # bootguard
 
-Automatic rollback for a failed `bootc upgrade --apply`.
+Automatic rollback for a failed bootc update, whether it is applied at once
+(`bootc upgrade --apply`) or staged and applied at a later reboot or poweroff.
 
 A newly applied deployment gets a limited number of boot attempts. If it does not
 come up healthy within them, the machine returns to the previous deployment by

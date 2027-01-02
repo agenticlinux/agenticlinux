@@ -1,0 +1,3 @@
+# Automatic updates, in every image. Without this a first boot would turn them
+# off: Fedora's presets disable what they do not name
+enable bootc-fetch-apply-updates.timer

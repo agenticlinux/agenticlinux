@@ -726,23 +726,17 @@ fi
 # The second empties /tmp (it is /var/tmp) on shutdown, as the tmpfs it replaced
 systemctl enable docker.service agenticlinux-clean-var-tmp.service
 
-# bootc's own timer fetches and applies updates and reboots without asking
-# (README, Updates): off in the base images, on in the others. Set in /etc, as a
-# preset applies at first boot only and /etc is merged on every update. The base
-# images have a preset too: CentOS's own would enable the timer again. The check
-# also fails the build if the upstream image's bootc has no such unit.
+# Automatic updates (README, Updates): bootc's timer, on in every image, in /etc
+# and in the presets a first boot applies. Its service only stages the update (the
+# drop-in in usr/lib/systemd/system): the build fails if it could restart the machine.
 timer=bootc-fetch-apply-updates.timer
-if [ "$DESKTOP" = base ]; then
-  echo "disable $timer" > /usr/lib/systemd/system-preset/10-agenticlinux-base.preset
-  systemctl preset "$timer"
-  # A link in /usr starts it too, and neither preset nor is-enabled looks there
-  rm -f /usr/lib/systemd/system/*.wants/"$timer"
-  timer_state=disabled
-else
-  systemctl enable "$timer"
-  timer_state=enabled
-fi
-[ "$(systemctl is-enabled "$timer")" = "$timer_state" ]
+service=bootc-fetch-apply-updates.service
+systemctl enable "$timer"
+# State and preset
+[ "$(systemctl list-unit-files --no-legend "$timer" | awk '{print $2, $3}')" = "enabled enabled" ]
+# What is left of ExecStart after the drop-ins; an empty one clears those before it
+[ "$(cat "/usr/lib/systemd/system/$service" /{usr/lib,etc}/systemd/system/"$service".d/*.conf 2>/dev/null |
+  sed -n 's/^ExecStart=//p' | awk '!NF {s = ""; next} {s = s $0 ";"} END {print s}')" = "/usr/bin/bootc upgrade --quiet;" ]
 # usr/lib/systemd/system/boot.automount masks gpt-auto's idle-unmounting /boot
 # automount, under which updates are not applied (bootc-dev/bootc#2402)
 

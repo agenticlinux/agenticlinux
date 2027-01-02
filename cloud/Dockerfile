@@ -9,6 +9,8 @@ RUN --mount=type=bind,source=dnf-install.sh,target=/dnf-install.sh /dnf-install.
 COPY cloud/agenticlinux-stage.service /usr/lib/systemd/system/
 COPY cloud/stage-hint.sh /etc/profile.d/agenticlinux-stage.sh
 COPY cloud/cloud-final-stage.conf /usr/lib/systemd/system/cloud-final.service.d/10-agenticlinux-stage.conf
+# The distribution's update timer is on: it must not restart this system either
+COPY usr/lib/systemd/system/bootc-fetch-apply-updates.service.d /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d
 RUN sed -i "s|@IMAGE@|$IMAGE|" /usr/lib/systemd/system/agenticlinux-stage.service
 # vmmbox's mount point for a macOS home; see the main Dockerfile
 COPY usr/lib/tmpfiles.d/agenticlinux-users.conf /usr/lib/tmpfiles.d/

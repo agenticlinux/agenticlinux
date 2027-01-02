@@ -1,4 +1,4 @@
-//! Automatic rollback for failed `bootc upgrade --apply`. See README.md.
+//! Automatic rollback for failed bootc updates. See README.md.
 
 mod backend;
 mod bootc;

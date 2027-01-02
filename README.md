@@ -22,6 +22,10 @@ toolset.
 
 AgenticLinux is a [bootc](https://bootc-dev.github.io/bootc/) image: the whole
 OS ships as a container, so updates are atomic and rollback is one command.
+It keeps itself up to date: every image downloads updates in the background and
+never restarts by itself, so an [update](#updates) is used from your next restart. If
+the updated system does not start properly, it rolls back to the previous image by itself.
+
 [stateguard](stateguard/README.md) adds the same for your data: an undo for what
 an agent does to files in `/var`. Home directories are not covered by default.
 It is built from Fedora 45 packages on the
@@ -327,23 +331,81 @@ automatic update, relies on Docker Hub over HTTPS.
 
 ## Updates
 
-The whole OS is one image, rebuilt every 4 hours and on every push to `main`;
-the variant's tag (`kde`) is the newest. `/etc` and `/var` (so your home
-directory) carry over between images.
+The whole OS is one image, rebuilt every 4 hours (the `16k-` and `64k-` variants
+every 12) and on every push to `main`; the variant's tag (`kde`) is the newest. `/etc`
+and `/var` (so your home directory) carry over between images.
+
+Updates are automatic, in every image. bootc's timer,
+`bootc-fetch-apply-updates.timer`, checks an hour after boot and then eight hours
+after each earlier check, each time plus a random delay of up to two hours. A check
+downloads the newest image and stages it beside the running one, while everything
+keeps running. The machine never restarts by itself: the update is applied when you
+next restart it or shut it down. If a newer image is staged before that, it replaces
+the one that was waiting.
+
+**Nothing in an update takes effect until you restart, security fixes included.** So
+restart now and then a machine that is always on. To see whether an update is waiting
+(it is the staged image):
 
 ```sh
-bootc status                # running, staged and rollback images
-sudo bootc upgrade          # fetch the newest image, boot into it next time
-sudo bootc upgrade --apply  # the same, and reboot now
-sudo bootc rollback         # boot the previous image next time; again to undo
+sudo bootc status
 ```
 
-`/var` is shared by both images, so a rollback does not undo changes to your
-data. With the timer below on, a rollback lasts only until the next check, which
-brings the newest image back and reboots into it; turn the timer off first to
-stay on the older image. [stateguard](#undo) does undo changes to data in `/var`: it keeps
-it as each image left it, and can put files back. Home directories are not covered
-by default.
+To use a waiting update now, restart. This stops whatever is running, agents included:
+
+```sh
+sudo systemctl reboot
+```
+
+To fetch the newest image without waiting for a check, and restart into it at once:
+
+```sh
+sudo bootc upgrade --apply
+```
+
+Without `--apply` it only stages the image, as the timer does.
+
+To turn automatic updates off:
+
+```sh
+sudo systemctl disable --now bootc-fetch-apply-updates.timer
+```
+
+A machine then gets no updates, security fixes included, until someone runs
+`sudo bootc upgrade` and restarts it. To turn them back on:
+
+```sh
+sudo systemctl enable --now bootc-fetch-apply-updates.timer
+```
+
+Either setting stays through later updates. In the base images (`base`, `centos-base`,
+`16k-base` and `64k-base`) the timer used to be off: the update to an image that has it
+on turns it on, once.
+
+To go back to the previous image at the next restart (the same again undoes it):
+
+```sh
+sudo bootc rollback
+```
+
+With automatic updates on, a later check stages the newest image again, and the restart
+after that boots it: turn them off first to stay on the older image. `/var` is shared by
+both images, so a rollback does not undo changes to your data. [stateguard](#undo) does
+undo changes to data in `/var`: it keeps it as each image left it, and can put files
+back. Home directories are not covered by default.
+
+A failed update rolls back by itself. The new image gets three boot attempts,
+and if it does not come up healthy the machine returns to the previous image and
+never boots the bad one again; see [bootguard](bootguard/README.md). An image
+from before bootguard was renamed from `agenticlinux-bootguard` hands over to this
+one by itself; the image keeps the former name working for that. An image its
+preflight rejects is discarded as the machine shuts down, which then starts the image
+it already ran. While the variant's tag still serves a rejected image, a later check
+stages it again and the next shutdown discards it again.
+
+A virtual machine installed with `bootc install to-disk` from an older image needs
+`sudo systemctl mask boot.automount` and a reboot once, because no update can reach
+it: systemd's automount hides `/boot` when the update is to be applied.
 
 OpenClaw, OpenCode, goose and goose's graphical app are no longer in the image. An
 update leaves their files in your home directory, but the commands and the OpenCode
@@ -353,54 +415,6 @@ the `goose` command back, in `~/.local/bin`:
 ```sh
 curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash
 ```
-
-In the images with a graphical interface, updates are automatic: bootc's timer,
-`bootc-fetch-apply-updates.timer`, is on. It checks an hour after boot and then
-eight hours after each earlier check, each time plus a random delay of up to two
-hours, and the machine reboots by itself as soon as a check has staged a new image.
-It does not ask: whatever is running, the agents included, is stopped. The image is
-rebuilt every 4 hours (the `16k-` and `64k-` variants every 12) and each build that
-passes its tests is a new image, so a machine that stays up will often find one at a
-check and reboot several times a day.
-
-In the base images (`base`, `centos-base`, `16k-base` and `64k-base`) the timer is off,
-because it reboots the machine without asking. **With it off, a machine gets no security
-updates until someone updates it.** To update by hand:
-
-```sh
-sudo bootc upgrade
-sudo systemctl reboot  # when it suits you
-```
-
-To turn automatic updates on, in any image:
-
-```sh
-sudo systemctl enable --now bootc-fetch-apply-updates.timer
-```
-
-To turn them off:
-
-```sh
-sudo systemctl disable --now bootc-fetch-apply-updates.timer
-```
-
-Either setting stays through later updates.
-
-A virtual machine installed with `bootc install to-disk` from an older image needs
-`sudo systemctl mask boot.automount` and a reboot once, because no update can reach
-it: systemd's automount hides `/boot` when the update is to be applied.
-
-A failed update rolls back by itself. The new image gets three boot attempts,
-and if it does not come up healthy the machine returns to the previous image and
-never boots the bad one again; see [bootguard](bootguard/README.md). An image
-from before bootguard was renamed from `agenticlinux-bootguard` hands over to this
-one by itself; the image keeps the former name working for that. An image its
-preflight rejects is discarded at shutdown, after the timer has asked for the
-reboot, so the machine restarts into the image it already runs. While the
-variant's tag still serves a rejected image, each check stages it again and
-reboots for it, into the image the machine already runs. That repeats every one
-to three hours until a newer image is published under the tag. Turning the timer
-off, with the `disable` command above, stops it.
 
 Every build is also tagged `<variant>-<version>`, the name of a
 [release](https://github.com/ericcurtin/agenticlinux/releases). The version is
